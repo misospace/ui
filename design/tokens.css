@@ -28,7 +28,8 @@
   color-scheme: light;
 
   /* ------------------------------------------------------------------ */
-  /* Color — light palette (HSL, identical to Dispatch :root)           */
+  /* Color — light palette (HSL, Dispatch :root, except the AA-audited  */
+  /* destructive red documented at its definition below)                */
   /* ------------------------------------------------------------------ */
   --ms-background: hsl(0 0% 100%);
   --ms-foreground: hsl(222.2 84% 4.9%);
@@ -51,7 +52,15 @@
   --ms-accent: hsl(210 40% 96.1%);
   --ms-accent-foreground: hsl(222.2 47.4% 11.2%);
 
-  --ms-destructive: hsl(0 84.2% 60.2%);
+  /* WCAG AA audit (tests/contrast.test.js enforces the result):
+     Dispatch's light-theme red, hsl(0 84.2% 60.2%), gives the near-white
+     foreground only 3.60:1 at rest and 3.22:1 on the button's 90% hover
+     mix, both below the 4.5:1 floor. Hue and saturation stay Dispatch's;
+     lightness shifts to 45%, a clean round value below the 46.3% boundary
+     where the hover mix clears AA, so rest (5.19:1) and hover (4.72:1)
+     both pass with margin. The dark theme already passes (9.58:1 at rest)
+     and is unchanged. */
+  --ms-destructive: hsl(0 84.2% 45%);
   --ms-destructive-foreground: hsl(210 40% 98%);
 
   --ms-border: hsl(214.3 31.8% 91.4%);

@@ -238,16 +238,19 @@ The primitives ship with these behaviors. Consumers must not undo them.
   `aria-hidden="true"` and give the button an `aria-label`, as the reference
   page does.
 
-The palette is Dispatch's production palette, inherited as-is, with one
-deliberate exception: the status and priority badge colors. Those are
-rendered as small text on a 12% tint of themselves, and the original values
-failed WCAG AA contrast in both themes. Each failing token keeps its exact
-hue and saturation and shifts only lightness until it reaches 4.5:1 against
-its tinted background in its theme. The audit, the derivation, and a
-regression test that recomputes every ratio from the shipped tokens live in
-`tests/contrast.test.js`. Audit contrast for your own usage contexts,
-especially any new small text on tinted backgrounds. Report problems as
-issues. Do not retune shared tokens silently.
+The palette is Dispatch's production palette, inherited as-is, with two
+deliberate exceptions. The first is the status and priority badge colors.
+Those are rendered as small text on a 12% tint of themselves, and the
+original values failed WCAG AA contrast in both themes. The second is the
+light-theme destructive red: its near-white foreground measured 3.60:1 at
+rest and 3.22:1 on the button's 90% hover mix, below the 4.5:1 floor. Each
+failing token keeps its exact hue and saturation and shifts only lightness
+until it clears 4.5:1 against its background in its theme, hover states
+included. The audits, the derivations, and regression tests that recompute
+every ratio from the shipped tokens live in `tests/contrast.test.js`.
+Audit contrast for your own usage contexts, especially any new small text
+on tinted backgrounds. Report problems as issues. Do not retune shared
+tokens silently.
 
 ## Responsive layout expectations
 

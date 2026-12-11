@@ -1,6 +1,7 @@
 "use strict";
 
-// Regression test for the shared status/priority badge colors (misospace/ui).
+// Regression test for the shared status/priority badge colors and the
+// destructive control colors (misospace/ui).
 //
 // Badges render each status/priority token as saturated text on a 12% tint of
 // itself over the active theme background (see reference/index.html and
@@ -19,6 +20,7 @@ const path = require("node:path");
 const CSS = fs.readFileSync(path.join(__dirname, "..", "design", "tokens.css"), "utf8");
 const AA_NORMAL_TEXT = 4.5;
 const TINT_ALPHA = 0.12;
+const HOVER_ALPHA = 0.9; // .ms-btn-destructive:hover mixes 90% destructive
 
 function block(name) {
   const start = CSS.indexOf(`${name} {`);
@@ -94,10 +96,15 @@ function contrastRatio(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// color-mix(in srgb, fg 12%, transparent) over an opaque backdrop composites
+// color-mix(in srgb, color X%, transparent) over an opaque backdrop composites
 // as a plain per-channel blend of sRGB values.
+function blendOver(color, backdrop, alpha) {
+  return color.map((c, i) => Math.round(c * alpha + backdrop[i] * (1 - alpha)));
+}
+
+// The status tints mix at 12%.
 function tintOver(color, backdrop) {
-  return color.map((c, i) => Math.round(c * TINT_ALPHA + backdrop[i] * (1 - TINT_ALPHA)));
+  return blendOver(color, backdrop, TINT_ALPHA);
 }
 
 const lightProps = propsOf(":root");
@@ -142,3 +149,69 @@ for (const name of statusTokenNames) {
     );
   });
 }
+
+// Destructive controls: .ms-btn-destructive and .ms-badge-destructive both
+// render --ms-destructive-foreground on --ms-destructive
+// (design/primitives.css), so the token pair is the surface under test. The
+// button's hover state paints color-mix(in srgb, var(--ms-destructive) 90%,
+// transparent) over the theme background, which lightens the surface in the
+// light theme and is the binding case. Both states must clear 4.5:1 in both
+// themes.
+
+for (const theme of ["light", "dark"]) {
+  const props = theme === "light" ? lightProps : darkProps;
+  const fg = toRgb(props["destructive-foreground"]);
+  const bg = toRgb(props["destructive"]);
+  const pageBg = toRgb(props["background"]);
+
+  test(`destructive ${theme} theme text meets WCAG AA at rest`, () => {
+    const ratio = contrastRatio(fg, bg);
+    assert.ok(
+      ratio >= AA_NORMAL_TEXT,
+      `destructive: ${theme} theme rest ratio ${ratio.toFixed(2)} is below ${AA_NORMAL_TEXT}:1`,
+    );
+  });
+
+  test(`destructive ${theme} theme button hover meets WCAG AA over the page background`, () => {
+    const hoverBg = blendOver(bg, pageBg, HOVER_ALPHA);
+    const ratio = contrastRatio(fg, hoverBg);
+    assert.ok(
+      ratio >= AA_NORMAL_TEXT,
+      `destructive: ${theme} theme hover ratio ${ratio.toFixed(2)} is below ${AA_NORMAL_TEXT}:1`,
+    );
+  });
+}
+
+// The checks above assume the shipped rendering: the button's hover mixes
+// --ms-destructive at HOVER_ALPHA, and both the button and the badge paint
+// --ms-destructive-foreground on --ms-destructive. Guard those assumptions
+// so a primitives change cannot silently desync the ratios from what
+// consumers render.
+const PRIMITIVES = fs.readFileSync(
+  path.join(__dirname, "..", "design", "primitives.css"),
+  "utf8",
+);
+
+test("destructive checks stay in sync with primitives.css", () => {
+  assert.ok(
+    PRIMITIVES.includes(
+      `color-mix(in srgb, var(--ms-destructive) ${Math.round(HOVER_ALPHA * 100)}%, transparent)`,
+    ),
+    "primitives.css no longer mixes --ms-destructive at HOVER_ALPHA; update the hover model here",
+  );
+  for (const selector of [".ms-btn-destructive", ".ms-badge-destructive"]) {
+    const start = PRIMITIVES.indexOf(`${selector} {`);
+    const end = PRIMITIVES.indexOf("\n}", start);
+    assert.notEqual(start, -1, `primitives.css has no ${selector} block`);
+    assert.notEqual(end, -1, `primitives.css ${selector} block is not closed`);
+    const body = PRIMITIVES.slice(start, end);
+    assert.ok(
+      body.includes("background-color: var(--ms-destructive);"),
+      `${selector} no longer paints --ms-destructive`,
+    );
+    assert.ok(
+      body.includes("color: var(--ms-destructive-foreground);"),
+      `${selector} no longer paints --ms-destructive-foreground`,
+    );
+  }
+});
