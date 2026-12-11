@@ -134,18 +134,27 @@ Do not compute it from a file you have not verified.
 ## Bundling at build time
 
 Fetch the pinned release in your build, verify it against your pinned digest,
-and vendor the files:
+and vendor the files. The recipe is fail-closed. A failed download or a digest
+mismatch ends the recipe with a nonzero status, and the recipe never extracts
+the tarball, even in a shell that runs without `errexit`:
 
 ```sh
 VERSION=0.1.0
 EXPECTED="<digest pinned in your repository, never taken from the download>"
 BASE="https://github.com/misospace/ui/releases/download/v${VERSION}"
-curl -fsSLO "${BASE}/misospace-ui-${VERSION}.tar.gz"
-sha256sum --check <<< "${EXPECTED}  misospace-ui-${VERSION}.tar.gz"
+curl -fsSLO "${BASE}/misospace-ui-${VERSION}.tar.gz" &&
+sha256sum --check <<< "${EXPECTED}  misospace-ui-${VERSION}.tar.gz" &&
 tar -xzf "misospace-ui-${VERSION}.tar.gz"   # yields design/ + manifest.json
 ```
 
-On macOS use `shasum -a 256 --check` in place of `sha256sum --check`.
+The `&&` chain is the guard. If `curl` or `sha256sum` exits nonzero, the shell
+skips `tar`, so no files are extracted. The chain then ends with the nonzero
+status of the failed step. Keep the `&&` when you adapt the recipe. Separate
+lines without the guard let a mismatch fall through to extraction.
+
+On macOS use `shasum -a 256 --check` in place of `sha256sum --check`. The
+substitution keeps the recipe fail-closed: a mismatch still skips extraction
+and ends the recipe with a nonzero status.
 
 Then embed the vendored files the idiomatic way for your stack.
 
