@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.0](https://github.com/misospace/ui/compare/v0.1.0...v0.2.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **design:** --ms-destructive in the light theme changes value from hsl(0 84.2% 60.2%) to hsl(0 84.2% 45%), altering rendered output; per the design contract, rendered-output value changes are breaking. Hue and saturation are unchanged; the dark palette is unchanged.
+
+### Bug Fixes
+
+* **design:** meet WCAG AA contrast for light-theme destructive controls ([f629001](https://github.com/misospace/ui/commit/f629001e74f3bab87914e6e73b68798db7cdb3b6))
+* **design:** meet WCAG AA contrast for light-theme destructive controls ([0a0103c](https://github.com/misospace/ui/commit/0a0103c1015199b2b7e6456190527aaaca083197))
+* **design:** preserve focus visibility in forced-colors mode ([bfcc2ba](https://github.com/misospace/ui/commit/bfcc2ba014b4cfd352dcec6b92fd2ca487c9837a))
+* **design:** preserve focus visibility in forced-colors mode ([3ce5029](https://github.com/misospace/ui/commit/3ce5029e721e3667abae5bd525ec711ccb91b10c))
+* **docs:** abort the bundling recipe on digest mismatch ([c27d9f4](https://github.com/misospace/ui/commit/c27d9f4d794ff2b8f5a8d311358b21703b6997ab))
+* **docs:** abort the bundling recipe on digest mismatch ([b34c574](https://github.com/misospace/ui/commit/b34c574ee8dd37dd5292bf81cea09fcd920ca99a))
+* **release:** refuse to overwrite published release assets ([516b13d](https://github.com/misospace/ui/commit/516b13dffdcae4cb6467f4680166f06973d5d9a5))
+* **release:** refuse to overwrite published release assets ([6b99b66](https://github.com/misospace/ui/commit/6b99b66c05253533f261ceda9758b7a9e43e8a90)), closes [#8](https://github.com/misospace/ui/issues/8)
+
 ## 0.1.0 (2026-12-10)
 
 
