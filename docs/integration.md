@@ -223,8 +223,9 @@ The primitives ship with these behaviors. Consumers must not undo them.
 
 - Focus: every interactive primitive shows a visible focus ring on
   `:focus-visible`, built from the `--ms-ring` token with a
-  `--ms-background` offset. Do not remove focus outlines without replacing
-  them.
+  `--ms-background` offset. Forced-colors modes suppress box-shadow, so
+  `.ms-btn` and `.ms-input` also carry a `Highlight` outline fallback for
+  those modes. Do not remove focus outlines without replacing them.
 - Disabled state: buttons drop pointer events and fade. Inputs show a
   not-allowed cursor. Keep disabled controls in the DOM so screen readers
   still announce them.

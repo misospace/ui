@@ -12,7 +12,9 @@
  *     (e.g. `class="ms-btn ms-btn-outline ms-btn-sm"`), mirroring how
  *     Dispatch composes its component props.
  *   - Focus styling uses the --ms-ring token with a --ms-background offset,
- *     matching Dispatch's focus-visible rings.
+ *     matching Dispatch's focus-visible rings. Forced-colors modes
+ *     suppress box-shadow, so a system Highlight outline fallback keeps
+ *     focus visible there.
  *   - Hover states that soften a color (Dispatch's `/90`, `/80`, `/50`
  *     modifiers) are expressed with color-mix.
  *
@@ -294,5 +296,20 @@
   .ms-input,
   .ms-table tbody tr {
     transition: none;
+  }
+}
+
+/* -------------------------------------------------------------------- */
+/* Forced-colors focus                                                   */
+/* -------------------------------------------------------------------- */
+
+/* Forced-colors modes (Windows High Contrast) suppress box-shadow, so the
+ * ring-based focus style would disappear with it. Fall back to an outline
+ * in the system palette; the 2px width and 2px offset mirror the ring. */
+@media (forced-colors: active) {
+  .ms-btn:focus-visible,
+  .ms-input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
