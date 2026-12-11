@@ -40,6 +40,13 @@ The design system follows semantic versioning against the `design/` surface.
 Released tags and their assets never change. A tag is never re-pointed or
 deleted. Corrections ship as new versions.
 
+The release workflow enforces this. It never replaces an asset that the
+release already carries. If one of the two assets is missing, the workflow
+adds it only when the new build and the published asset agree. If they
+disagree, the workflow fails and the release keeps the published asset.
+Consumers therefore see the same bytes for a given version. A rebuild after
+a runner change never changes them.
+
 ## Pinning a version
 
 Pin an exact version. Never track a floating tag like `main` or `latest`.

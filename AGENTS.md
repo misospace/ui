@@ -23,6 +23,8 @@ design/theme.js         window.msTheme: light/dark/system, no dependencies
 reference/index.html    static demo page, both themes, page-local demo code
 docs/                   integration contract, authentication intent
 scripts/validate.sh     the CI checks (also runnable locally)
+scripts/release-assets.sh  the release publish guard: never replaces a
+                         published asset
 tests/                  regression tests: theme contract, WCAG AA contrast
 .github/                labels, issue template, CI and release workflows
 ```
@@ -83,6 +85,10 @@ validation script plus a browser look at the reference page is the full loop.
   `misospace-ui-<version>.tar.gz`, its `.sha256` digest, and a per-file
   manifest to the GitHub Release. Assets are immutable per tag. Never
   re-point or delete a released tag.
+- The publish step runs `scripts/release-assets.sh`. That script never
+  replaces an asset that the release already carries. It publishes a missing
+  asset only when the rebuilt artifact and the published artifact agree. If
+  they disagree, the run fails and the published asset stays as it is.
 
 ## Filing issues for the autonomous loop
 

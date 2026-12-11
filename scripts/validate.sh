@@ -29,7 +29,8 @@ for f in \
   .release-please-manifest.json \
   renovate.json \
   .github/labels.yaml \
-  scripts/validate.sh
+  scripts/validate.sh \
+  scripts/release-assets.sh
 do
   [ -f "$f" ] || fail "missing required file: $f"
 done

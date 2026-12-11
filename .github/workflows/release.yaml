@@ -118,7 +118,6 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          gh release upload "$TAG" \
-            "misospace-ui-${VERSION}.tar.gz" \
-            "misospace-ui-${VERSION}.tar.gz.sha256" \
-            --clobber
+          # The guard never overwrites a published asset; it only fills a gap
+          # when the rebuilt artifact agrees with what is already attached.
+          RELEASE_TAG="$TAG" VERSION="$VERSION" bash scripts/release-assets.sh
