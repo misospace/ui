@@ -220,7 +220,7 @@ function check_custom_props(css, path,   n, lines, i, line, len, j, c, prev, nam
 # dropped first. base is the line offset of the region being walked: a nested
 # block's own line numbers are relative to its '{', so the recursion adds the
 # '{' line minus one, keeping reported line numbers file-absolute.
-function walk(css, path, allow_root, base,   pos, n, brace, prelude, end, depth, ch, block, kw, nb, i, b, branches) {
+function walk(css, path, allow_root, base,   pos, n, brace, prelude, end, depth, ch, block, kw, nb, i, b, branches, raw, rn, drop, seg, started, bpos, j, c, k) {
   pos = 1
   n = length(css)
   while (pos <= n) {
@@ -254,6 +254,34 @@ function walk(css, path, allow_root, base,   pos, n, brace, prelude, end, depth,
     }
     if (prelude != "") {
       nb = split(prelude, branches, ",")
+      # Report each branch at its own line, not the rule's '{' line: scan the
+      # raw prelude region (css[pos..brace-1]) and record the css position of
+      # each comma segment's first non-whitespace character. A statement
+      # at-rule prefix — the text the strip above drops — is skipped, and its
+      # commas do not advance the segment count. Segment i of the scan
+      # matches branches[i] from the split; lineof then reads the line back
+      # file-absolute through base.
+      raw = substr(css, pos, brace - pos)
+      rn = length(raw)
+      drop = 0
+      for (j = 1; j <= rn; j++) {
+        c = substr(raw, j, 1)
+        if (c ~ /[[:space:]]/) continue
+        if (c == "@") {
+          for (k = 1; k <= rn; k++)
+            if (substr(raw, k, 1) == ";") drop = k
+        }
+        break
+      }
+      seg = 1
+      started = 0
+      for (j = 1; j <= rn; j++) {
+        c = substr(raw, j, 1)
+        if (j <= drop) continue
+        if (c == ",") { seg++; started = 0; continue }
+        if (c ~ /[[:space:]]/) continue
+        if (!started) { started = 1; bpos[seg] = pos + j - 1 }
+      }
       for (i = 1; i <= nb; i++) {
         b = branches[i]
         sub(/^[[:space:]]+/, "", b)
@@ -261,7 +289,7 @@ function walk(css, path, allow_root, base,   pos, n, brace, prelude, end, depth,
         if (b == "") continue
         if (b == ":root" && allow_root) continue
         if (b !~ /^\.ms-[A-Za-z0-9_-]+/) {
-          report(path, base + lineof(css, brace), "selector \"" b "\" is not scoped under an ms- class")
+          report(path, base + lineof(css, bpos[i]), "selector \"" b "\" is not scoped under an ms- class")
         }
       }
     }

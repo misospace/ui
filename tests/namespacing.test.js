@@ -205,6 +205,51 @@ t("reports a file-absolute line number for a violation inside an @media block", 
   );
 });
 
+t("reports each selector branch at its own line in a multi-line list", () => {
+  const root = makeRepoCopy();
+  const file = path.join(root, "design", "primitives.css");
+  const css = fs.readFileSync(file, "utf8");
+  const appended = "\nbutton,\nulink { color: red; }\n";
+  fs.writeFileSync(file, css + appended);
+  const lines = (css + appended).split("\n");
+  const buttonLine = lines.findIndex((line) => line === "button,") + 1;
+  const ulinkLine = lines.findIndex((line) => line.startsWith("ulink")) + 1;
+  assert.notEqual(buttonLine, ulinkLine, "the fixture needs the branches on separate lines");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    new RegExp(
+      `design/primitives\\.css:${buttonLine}: selector "button" is not scoped under an ms- class`
+    )
+  );
+  assert.match(
+    output,
+    new RegExp(
+      `design/primitives\\.css:${ulinkLine}: selector "ulink" is not scoped under an ms- class`
+    )
+  );
+});
+
+t("reports each selector branch at its own line inside a nested block", () => {
+  const root = makeRepoCopy();
+  const file = path.join(root, "design", "primitives.css");
+  const css = fs.readFileSync(file, "utf8");
+  const appended =
+    "\n@media (prefers-reduced-motion: reduce) {\n  button,\n  .ms-btn { color: red; }\n}\n";
+  fs.writeFileSync(file, css + appended);
+  const buttonLine =
+    (css + appended).split("\n").findIndex((line) => line.trim() === "button,") + 1;
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    new RegExp(
+      `design/primitives\\.css:${buttonLine}: selector "button" is not scoped under an ms- class`
+    )
+  );
+});
+
 t("rejects a rule hidden behind a statement at-rule", () => {
   const root = makeRepoCopy();
   mutateDesign(root, "primitives.css", "\n@layer base;\nbutton { color: red; }\n");
