@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # CI-equivalent checks for misospace/ui. Mirrors .github/workflows/ci.yaml.
-# Dependency-free: bash + grep/sed/sort/comm/awk; python3 (stdlib only) and
-# node are preinstalled on CI runners and optional locally (warn + skip).
+# Dependency-free: bash + grep/sed/sort/comm/awk; the JSON/version checks run
+# on python3 (stdlib only) or node, whichever is present — both are
+# preinstalled on CI runners. Locally, they warn + skip only when neither is.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,27 +38,39 @@ do
 done
 ok "required files present"
 
-# 2. JSON config files parse (python3 is preinstalled on CI runners; optional
-#    locally, same rule as the node checks below).
-if command -v python3 > /dev/null 2>&1; then
+# 2. JSON config files parse. python3 is preferred; node is the fallback, so a
+#    machine without python3 still runs this check (node is this repo's local
+#    test runtime). Warn + skip only when neither runtime is present.
+if command -v python3 > /dev/null 2>&1 || command -v node > /dev/null 2>&1; then
   for f in release-please-config.json .release-please-manifest.json renovate.json; do
-    python3 -m json.tool "$f" > /dev/null || fail "$f is not valid JSON"
+    if command -v python3 > /dev/null 2>&1; then
+      python3 -m json.tool "$f" > /dev/null || fail "$f is not valid JSON"
+    else
+      node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$f" ||
+        fail "$f is not valid JSON"
+    fi
   done
   ok "JSON files parse"
 else
-  echo "warn: python3 not found; skipping JSON parse check"
+  echo "warn: neither python3 nor node found; skipping JSON parse check"
 fi
 
 # 3. version.txt matches the release-please manifest (simple strategy keeps
 #    these in sync; the release workflow also checks them against the tag).
-if command -v python3 > /dev/null 2>&1; then
+#    Reads the manifest with python3 or node, whichever is present (same rule
+#    as check 2).
+if command -v python3 > /dev/null 2>&1 || command -v node > /dev/null 2>&1; then
   version_txt="$(tr -d '[:space:]' < version.txt)"
-  manifest_version="$(python3 -c 'import json; print(json.load(open(".release-please-manifest.json"))["."])')"
+  if command -v python3 > /dev/null 2>&1; then
+    manifest_version="$(python3 -c 'import json; print(json.load(open(".release-please-manifest.json"))["."])')"
+  else
+    manifest_version="$(node -p 'JSON.parse(require("fs").readFileSync(".release-please-manifest.json", "utf8"))["."]')"
+  fi
   [ "$version_txt" = "$manifest_version" ] ||
     fail "version.txt ($version_txt) does not match manifest ($manifest_version)"
   ok "version.txt matches release-please manifest"
 else
-  echo "warn: python3 not found; skipping version.txt/manifest check"
+  echo "warn: neither python3 nor node found; skipping version.txt/manifest check"
 fi
 
 # 4. design/ is self-contained: no external resources, no network access,
