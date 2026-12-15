@@ -62,6 +62,17 @@ function pathWithout(excluded) {
       }
     }
   }
+  // The suite may be launched by an absolute node path that is not on PATH, so
+  // `command -v node` inside the copy could fail and the checks 2-3 node
+  // fallback (and checks 10-11) would never run. Link the running binary under
+  // its canonical name when PATH lacks it, so the fallback is always exercised.
+  if (!fs.existsSync(path.join(binDir, "node"))) {
+    try {
+      fs.symlinkSync(fs.realpathSync(process.execPath), path.join(binDir, "node"));
+    } catch {
+      // If linking fails, validate.sh takes its skip path instead.
+    }
+  }
   restrictedPath = binDir;
   return binDir;
 }
