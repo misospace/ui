@@ -368,6 +368,9 @@
         <p>
           <code>ms-btn</code> plus a variant and (optionally) a size class.
           Disabled buttons drop pointer events and fade to 50% opacity.
+          Anchors carrying <code>ms-btn</code> render without the browser's
+          default link underline; <code>ms-btn-link</code> underlines on hover
+          only.
         </p>
         <div class="demo-row">
           <button type="button" class="ms-btn">Default</button>
@@ -403,6 +406,10 @@
           <button type="button" class="ms-btn" disabled>Disabled</button>
           <button type="button" class="ms-btn ms-btn-outline" disabled>Disabled</button>
         </div>
+        <div class="demo-row">
+          <a href="#buttons" class="ms-btn">Anchor button</a>
+          <a href="#buttons" class="ms-btn ms-btn-link">Anchor link</a>
+        </div>
       </section>
 
       <section class="demo-section" id="badges">
@@ -411,13 +418,15 @@
           <code>ms-badge</code> plus a variant. Status and priority colors are
           rendered as saturated text on a low-alpha tint of the same color,
           with per-theme values tuned to WCAG AA contrast — always with a text
-          label, never color alone.
+          label, never color alone. Anchors carrying <code>ms-badge</code>
+          render without the browser's underline.
         </p>
         <div class="demo-row">
           <span class="ms-badge">Default</span>
           <span class="ms-badge ms-badge-secondary">Secondary</span>
           <span class="ms-badge ms-badge-destructive">Destructive</span>
           <span class="ms-badge ms-badge-outline">Outline</span>
+          <a href="#badges" class="ms-badge">Anchor</a>
         </div>
         <div class="demo-row">
           <span
