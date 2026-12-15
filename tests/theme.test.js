@@ -242,3 +242,40 @@ test("exports the namespaced contract", () => {
   // compares prototypes across realms.
   assert.deepEqual(Array.from(env.msTheme.PREFERENCES), ["light", "dark", "system"]);
 });
+
+test("the exported PREFERENCES array is frozen (misospace/ui#19)", () => {
+  const env = makeEnv({ prefersDark: false });
+  const prefs = env.msTheme.PREFERENCES;
+
+  // The contract: frozen, but still a plain array with working lookup.
+  assert.equal(Object.isFrozen(prefs), true);
+  assert.equal(Array.isArray(prefs), true);
+  assert.equal(prefs.indexOf("dark"), 1);
+  assert.equal(prefs.indexOf("blue"), -1);
+
+  // Mutation attempts fail and leave the array untouched. The test file is
+  // strict mode, so a failed write raises a TypeError instead of passing
+  // silently. Match on the error name, not the constructor: the array was
+  // created in the vm realm, so the thrown TypeError belongs to that realm.
+  assert.throws(() => prefs.push("blue"), { name: "TypeError" });
+  assert.throws(
+    () => {
+      prefs[0] = "blue";
+    },
+    { name: "TypeError" }
+  );
+  assert.throws(() => prefs.splice(0, 1), { name: "TypeError" });
+  assert.deepEqual(Array.from(prefs), ["light", "dark", "system"]);
+
+  // Validation behavior is unchanged: the same array backs readStored and
+  // set, and a consumer cannot widen or corrupt it.
+  assert.throws(() => env.msTheme.set("blue"), /preference must be/);
+  env.msTheme.set("light");
+  assert.equal(env.msTheme.getPreference(), "light");
+  assert.equal(env.storage.getItem(KEY), "light");
+
+  // A reload with a value that only a corrupted PREFERENCES would accept is
+  // still treated as absent.
+  const reloaded = makeEnv({ seed: [[KEY, "blue"]], prefersDark: true });
+  assert.equal(reloaded.msTheme.getPreference(), "system");
+});

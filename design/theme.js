@@ -37,7 +37,7 @@
  *   set(pref)            persist and apply a preference ("light"|"dark"|"system")
  *   toggle()             flip the resolved theme, persist it as an explicit
  *                        preference, apply; returns the new resolved theme
- *   STORAGE_KEY, DARK_CLASS, PREFERENCES
+ *   STORAGE_KEY, DARK_CLASS, PREFERENCES (frozen)
  *
  * Part of misospace/ui — AGPL-3.0-only. See LICENSE and docs/integration.md.
  */
@@ -46,7 +46,9 @@
 
   var STORAGE_KEY = "misospace-ui-theme";
   var DARK_CLASS = "ms-dark";
-  var PREFERENCES = ["light", "dark", "system"];
+  // Frozen: this same array backs preference validation (readStored, set),
+  // so a consumer mutating the export must not be able to corrupt it.
+  var PREFERENCES = Object.freeze(["light", "dark", "system"]);
 
   var preference = null; // in-memory selected preference, hydrated from storage
   var mediaQuery = null; // shared matchMedia object for OS changes
