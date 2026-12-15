@@ -23,6 +23,8 @@ for f in \
   reference/index.html \
   tests/theme.test.js \
   tests/contrast.test.js \
+  tests/forced-colors.test.js \
+  tests/release-assets.test.js \
   LICENSE \
   version.txt \
   release-please-config.json \
