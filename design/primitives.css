@@ -42,6 +42,7 @@
   line-height: var(--ms-leading-sm);
   font-weight: var(--ms-font-medium);
   white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
   transition:
     color 150ms ease,
@@ -150,6 +151,7 @@
   line-height: var(--ms-leading-xs);
   font-weight: var(--ms-font-semibold);
   white-space: nowrap;
+  text-decoration: none;
 }
 
 .ms-badge-secondary {
