@@ -187,6 +187,24 @@ t("rejects a violation inside an @media block", () => {
   assert.match(output, /selector "button" is not scoped under an ms- class/);
 });
 
+t("reports a file-absolute line number for a violation inside an @media block", () => {
+  const root = makeRepoCopy();
+  const file = path.join(root, "design", "primitives.css");
+  const css = fs.readFileSync(file, "utf8");
+  const appended = "\n@media (prefers-reduced-motion: reduce) {\n  button { color: red; }\n}\n";
+  fs.writeFileSync(file, css + appended);
+  const expectedLine =
+    (css + appended).split("\n").findIndex((line) => line.includes("button { color: red;")) + 1;
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    new RegExp(
+      `design/primitives\\.css:${expectedLine}: selector "button" is not scoped under an ms- class`
+    )
+  );
+});
+
 t("rejects a rule hidden behind a statement at-rule", () => {
   const root = makeRepoCopy();
   mutateDesign(root, "primitives.css", "\n@layer base;\nbutton { color: red; }\n");

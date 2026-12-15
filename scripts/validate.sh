@@ -217,8 +217,10 @@ function check_custom_props(css, path,   n, lines, i, line, len, j, c, prev, nam
 # block at-rules (@keyframes, @font-face, ...) do not take page selectors and
 # are not descended into. Statement at-rules (@import, @layer base;) share the
 # prelude region with the next rule, so everything up to the last ';' is
-# dropped first.
-function walk(css, path, allow_root,   pos, n, brace, prelude, end, depth, ch, block, kw, nb, i, b, branches) {
+# dropped first. base is the line offset of the region being walked: a nested
+# block's own line numbers are relative to its '{', so the recursion adds the
+# '{' line minus one, keeping reported line numbers file-absolute.
+function walk(css, path, allow_root, base,   pos, n, brace, prelude, end, depth, ch, block, kw, nb, i, b, branches) {
   pos = 1
   n = length(css)
   while (pos <= n) {
@@ -245,7 +247,7 @@ function walk(css, path, allow_root,   pos, n, brace, prelude, end, depth, ch, b
       match(prelude, /^@[A-Za-z-]+/)
       kw = substr(prelude, 1, RLENGTH)
       if (kw == "@media" || kw == "@supports" || kw == "@layer" || kw == "@container") {
-        walk(block, path, allow_root)
+        walk(block, path, allow_root, base + lineof(css, brace) - 1)
       }
       pos = end
       continue
@@ -259,7 +261,7 @@ function walk(css, path, allow_root,   pos, n, brace, prelude, end, depth, ch, b
         if (b == "") continue
         if (b == ":root" && allow_root) continue
         if (b !~ /^\.ms-[A-Za-z0-9_-]+/) {
-          report(path, lineof(css, brace), "selector \"" b "\" is not scoped under an ms- class")
+          report(path, base + lineof(css, brace), "selector \"" b "\" is not scoped under an ms- class")
         }
       }
     }
@@ -273,7 +275,7 @@ function process(path, allow_root,   css, line) {
   close(path)
   css = strip_comments(css)
   check_custom_props(css, path)
-  walk(css, path, allow_root)
+  walk(css, path, allow_root, 0)
 }
 
 BEGIN {
