@@ -128,20 +128,86 @@ function strip_comments(css,   out, n, lines, i, line, s, d, in_c) {
 
 # Flag custom property declarations that are not prefixed --ms-. A declaration
 # is --name: preceded by line start, ';', '{', or '}' plus whitespace; usages
-# like var(--ms-x) are not preceded by those and are skipped.
-function check_custom_props(css, path,   n, lines, i, rest, decl, name) {
+# like var(--ms-x) are not preceded by those and are skipped. The name is
+# scanned character by character, so CSS escapes (a backslash with up to 6 hex
+# digits plus an optional terminating space, or any escaped character) and
+# non-ASCII bytes are name characters: an escaped or non-ASCII name missing
+# the --ms- prefix is caught too. The prefix test runs on the decoded name, so
+# a compliant token written with escapes (e.g. --\6d s-background) is not
+# flagged; the report shows the source form. The scan avoids {n,m} regex
+# intervals, which mawk does not support.
+function check_custom_props(css, path,   n, lines, i, line, len, j, c, prev, name, dname, hex, val, k) {
   n = split(css, lines, "\n")
   for (i = 1; i <= n; i++) {
-    rest = lines[i]
-    while (match(rest, /(^|[;{}[:space:]])--[A-Za-z0-9_-]+[[:space:]]*:/)) {
-      decl = substr(rest, RSTART, RLENGTH)
-      name = decl
-      sub(/^[;{}[:space:]]*/, "", name)
-      sub(/[[:space:]]*:$/, "", name)
-      if (name !~ /^--ms-/) {
-        report(path, i, "custom property " name " is not prefixed --ms-")
+    line = lines[i]
+    len = length(line)
+    j = 1
+    while (j <= len) {
+      if (substr(line, j, 2) != "--") {
+        j++
+        continue
       }
-      rest = substr(rest, RSTART + RLENGTH)
+      if (j > 1) {
+        prev = substr(line, j - 1, 1)
+        if (prev != ";" && prev != "{" && prev != "}" && prev !~ /[[:space:]]/) {
+          j++
+          continue
+        }
+      }
+      j += 2
+      name = "--"
+      dname = "--"
+      while (j <= len) {
+        c = substr(line, j, 1)
+        if (c == "\\") {
+          j++
+          hex = ""
+          while (j <= len && length(hex) < 6 && substr(line, j, 1) ~ /[0-9a-fA-F]/) {
+            hex = hex substr(line, j, 1)
+            j++
+          }
+          if (hex != "") {
+            name = name "\\" hex
+            val = 0
+            for (k = 1; k <= length(hex); k++) {
+              val = val * 16 + index("0123456789abcdef", tolower(substr(hex, k, 1))) - 1
+            }
+            dname = dname sprintf("%c", val)
+            if (j <= len && substr(line, j, 1) ~ /[[:space:]]/) {
+              name = name substr(line, j, 1)
+              j++
+            }
+          } else if (j <= len) {
+            name = name "\\" substr(line, j, 1)
+            dname = dname substr(line, j, 1)
+            j++
+          }
+          continue
+        }
+        if (c == ":") {
+          if (dname !~ /^--ms-/) {
+            report(path, i, "custom property " name " is not prefixed --ms-")
+          }
+          j++
+          break
+        }
+        if (c ~ /[[:space:]]/) {
+          # Whitespace ends the name; a declaration may carry whitespace
+          # before its colon. Anything else is not a declaration.
+          while (j <= len && substr(line, j, 1) ~ /[[:space:]]/) j++
+          if (j <= len && substr(line, j, 1) == ":") {
+            if (dname !~ /^--ms-/) {
+              report(path, i, "custom property " name " is not prefixed --ms-")
+            }
+            j++
+          }
+          break
+        }
+        if (c == ";" || c == "{" || c == "}" || c == "," || c == "(" || c == ")") break
+        name = name c
+        dname = dname c
+        j++
+      }
     }
   }
 }

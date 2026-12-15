@@ -5,11 +5,11 @@
 //
 // The check must reject element selectors, universal/global resets, unscoped
 // comma-separated branches, ':root' outside tokens.css, and custom properties
-// that are not prefixed --ms- — including inside @media blocks — and must pass
-// the shipped design assets as they are. Each case runs the real
-// scripts/validate.sh against a temporary copy of the repository with one
-// mutation, so the tests exercise the actual CI gate rather than a
-// reimplementation of the check.
+// that are not prefixed --ms- — including inside @media blocks and with
+// escaped or non-ASCII names — and must pass the shipped design assets as
+// they are. Each case runs the real scripts/validate.sh against a temporary
+// copy of the repository with one mutation, so the tests exercise the actual
+// CI gate rather than a reimplementation of the check.
 //
 // Hermetic: no network, no dependencies beyond node:test. The copy's
 // validate.sh runs the test suite itself (check 11); MS_UI_NAMESPACING_FIXTURE
@@ -93,6 +93,30 @@ t("rejects an unscoped branch in a comma-separated selector list", () => {
   assert.match(output, /selector "button" is not scoped under an ms- class/);
 });
 
+t("rejects an unscoped branch in a multi-line comma-separated selector list", () => {
+  const root = makeRepoCopy();
+  mutateDesign(root, "primitives.css", "\n.ms-btn,\nbutton { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /selector "button" is not scoped under an ms- class/);
+});
+
+t("passes an ms- class comma-separated list across lines", () => {
+  const root = makeRepoCopy();
+  mutateDesign(root, "primitives.css", "\n.ms-btn,\n.ms-input { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /All checks passed\./);
+});
+
+t("passes scoped descendant selectors under an ms- class", () => {
+  const root = makeRepoCopy();
+  mutateDesign(root, "primitives.css", "\n.ms-table thead tr { text-align: left; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /All checks passed\./);
+});
+
 t("rejects an unprefixed custom property in tokens.css", () => {
   const root = makeRepoCopy();
   const file = path.join(root, "design", "tokens.css");
@@ -108,6 +132,49 @@ t("rejects an unprefixed custom property in tokens.css", () => {
   );
 });
 
+t("rejects an escaped custom property name in tokens.css", () => {
+  const root = makeRepoCopy();
+  const file = path.join(root, "design", "tokens.css");
+  const css = fs.readFileSync(file, "utf8");
+  const mutated = css.replace(":root {\n", ":root {\n  --\\72 rogue-token: red;\n");
+  assert.notEqual(mutated, css, "the :root block was not found in tokens.css");
+  fs.writeFileSync(file, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/tokens\.css:\d+: custom property --\\72 rogue-token is not prefixed --ms-/
+  );
+});
+
+t("rejects a non-ASCII custom property name in tokens.css", () => {
+  const root = makeRepoCopy();
+  const file = path.join(root, "design", "tokens.css");
+  const css = fs.readFileSync(file, "utf8");
+  const mutated = css.replace(":root {\n", ":root {\n  --rogue-ünicode: red;\n");
+  assert.notEqual(mutated, css, "the :root block was not found in tokens.css");
+  fs.writeFileSync(file, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/tokens\.css:\d+: custom property --rogue-ünicode is not prefixed --ms-/
+  );
+});
+
+t("passes an escaped --ms- custom property in tokens.css", () => {
+  const root = makeRepoCopy();
+  const file = path.join(root, "design", "tokens.css");
+  const css = fs.readFileSync(file, "utf8");
+  // \6d is the CSS escape for 'm', so the decoded name is --ms-compliant.
+  const mutated = css.replace(":root {\n", ":root {\n  --\\6d s-compliant: blue;\n");
+  assert.notEqual(mutated, css, "the :root block was not found in tokens.css");
+  fs.writeFileSync(file, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /All checks passed\./);
+});
+
 t("rejects a violation inside an @media block", () => {
   const root = makeRepoCopy();
   const file = path.join(root, "design", "primitives.css");
@@ -120,10 +187,44 @@ t("rejects a violation inside an @media block", () => {
   assert.match(output, /selector "button" is not scoped under an ms- class/);
 });
 
+t("rejects a rule hidden behind a statement at-rule", () => {
+  const root = makeRepoCopy();
+  mutateDesign(root, "primitives.css", "\n@layer base;\nbutton { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /selector "button" is not scoped under an ms- class/);
+});
+
 t("rejects the :root theme scope in primitives.css", () => {
   const root = makeRepoCopy();
   mutateDesign(root, "primitives.css", "\n:root { color: red; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
   assert.match(output, /selector ":root" is not scoped under an ms- class/);
+});
+
+t("does not flag selectors or custom properties inside comments", () => {
+  const root = makeRepoCopy();
+  mutateDesign(root, "primitives.css", "\n/* button { color: red; } --rogue-token: red; */\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /All checks passed\./);
+});
+
+t("keeps reported line numbers accurate across a multi-line comment", () => {
+  const root = makeRepoCopy();
+  const file = path.join(root, "design", "primitives.css");
+  const css = fs.readFileSync(file, "utf8");
+  const appended = "\n/*\n * spans\n * several lines\n */\nbutton { color: red; }\n";
+  fs.writeFileSync(file, css + appended);
+  const expectedLine =
+    (css + appended).split("\n").findIndex((line) => line.startsWith("button {")) + 1;
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    new RegExp(
+      `design/primitives\\.css:${expectedLine}: selector "button" is not scoped under an ms- class`
+    )
+  );
 });
