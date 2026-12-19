@@ -271,6 +271,13 @@
         width: 1rem;
         height: 1rem;
       }
+      /* The table wrapper is a focusable scroll region (issue #30): show a
+         visible focus ring when a keyboard user reaches it. Page-local demo
+         of the consumer-side focus style, not shipped. */
+      .demo-table-scroll:focus-visible {
+        outline: 2px solid var(--ms-ring);
+        outline-offset: -2px;
+      }
     </style>
   </head>
   <body>
@@ -523,10 +530,12 @@
         <h2>Tables</h2>
         <p>
           Wrap <code>ms-table</code> in <code>ms-table-scroll</code> for wide
-          tables. Header cells are muted; rows carry a bottom border and a muted
-          hover tint; the last row has no border.
+          tables. The wrapper is a focusable, named region: Tab reaches it and
+          arrow keys scroll it, so off-screen columns stay reachable by
+          keyboard. Header cells are muted; rows carry a bottom border and a
+          muted hover tint; the last row has no border.
         </p>
-        <div class="ms-table-scroll">
+        <div class="ms-table-scroll demo-table-scroll" tabindex="0" role="region" aria-label="Issue table">
           <table class="ms-table">
             <thead>
               <tr>
