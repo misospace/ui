@@ -1,13 +1,17 @@
 "use strict";
 
-// Regression test for the shared status/priority badge colors and the
-// destructive control colors (misospace/ui).
+// Regression test for the shared status/priority badge colors, the
+// destructive control colors, and the enabled input border (misospace/ui).
 //
 // Badges render each status/priority token as saturated text on a 12% tint of
 // itself over the active theme background (see reference/index.html and
 // docs/integration.md). Badge text is 12px semibold, which WCAG classifies as
 // normal text: it needs a contrast ratio of at least 4.5:1 against that
 // background in BOTH themes.
+//
+// The enabled input border is a UI component boundary: WCAG AA non-text
+// contrast (SC 1.4.11) asks for at least 3:1 against the adjacent color in
+// BOTH themes.
 //
 // This test reads design/tokens.css as shipped and recomputes the ratios with
 // the WCAG formula, so a future token retune that drops below AA fails CI.
@@ -19,6 +23,7 @@ const path = require("node:path");
 
 const CSS = fs.readFileSync(path.join(__dirname, "..", "design", "tokens.css"), "utf8");
 const AA_NORMAL_TEXT = 4.5;
+const AA_NON_TEXT = 3;
 const TINT_ALPHA = 0.12;
 const HOVER_ALPHA = 0.9; // .ms-btn-destructive:hover mixes 90% destructive
 
@@ -210,4 +215,43 @@ test("destructive checks stay in sync with primitives.css", () => {
       `${selector} no longer paints --ms-destructive-foreground`,
     );
   }
+});
+
+// Enabled control boundaries: .ms-input paints a 1px border of
+// --ms-input on --ms-background (design/primitives.css), and that border
+// is the control's only visual boundary while unfocused. WCAG AA non-text
+// contrast (SC 1.4.11) asks for 3:1 against the adjacent color. Both
+// themes must clear 3:1 on the default background. .ms-btn-outline paints
+// the same token pair over the same background, so it carries the same
+// guarantee; the sync check below guards both rules.
+
+for (const theme of ["light", "dark"]) {
+  const props = theme === "light" ? lightProps : darkProps;
+  const border = toRgb(props["input"]);
+  const bg = toRgb(props["background"]);
+
+  test(`input border ${theme} theme meets WCAG AA non-text contrast`, () => {
+    const ratio = contrastRatio(border, bg);
+    assert.ok(
+      ratio >= AA_NON_TEXT,
+      `input border: ${theme} theme ratio ${ratio.toFixed(2)} is below ${AA_NON_TEXT}:1`,
+    );
+  });
+}
+
+test("input border checks stay in sync with primitives.css", () => {
+  const input = block(PRIMITIVES, "primitives.css", ".ms-input");
+  assert.ok(
+    input.includes("border: 1px solid var(--ms-input);"),
+    ".ms-input no longer paints a 1px border of --ms-input",
+  );
+  assert.ok(
+    input.includes("background-color: var(--ms-background);"),
+    ".ms-input no longer paints --ms-background",
+  );
+  const outline = block(PRIMITIVES, "primitives.css", ".ms-btn-outline");
+  assert.ok(
+    outline.includes("border-color: var(--ms-input);"),
+    ".ms-btn-outline no longer paints --ms-input; the shared-boundary note is stale",
+  );
 });
