@@ -22,16 +22,16 @@ const AA_NORMAL_TEXT = 4.5;
 const TINT_ALPHA = 0.12;
 const HOVER_ALPHA = 0.9; // .ms-btn-destructive:hover mixes 90% destructive
 
-function block(name) {
-  const start = CSS.indexOf(`${name} {`);
-  assert.notEqual(start, -1, `tokens.css has no ${name} block`);
-  const end = CSS.indexOf("\n}", start);
-  assert.notEqual(end, -1, `tokens.css ${name} block is not closed`);
-  return CSS.slice(start, end);
+function block(source, file, name) {
+  const start = source.indexOf(`${name} {`);
+  assert.notEqual(start, -1, `${file} has no ${name} block`);
+  const end = source.indexOf("\n}", start);
+  assert.notEqual(end, -1, `${file} ${name} block is not closed`);
+  return source.slice(start, end);
 }
 
 function propsOf(name) {
-  const body = block(name);
+  const body = block(CSS, "tokens.css", name);
   const props = {};
   const re = /--ms-([a-z0-9-]+):\s*([^;]+);/g;
   let match;
@@ -200,11 +200,7 @@ test("destructive checks stay in sync with primitives.css", () => {
     "primitives.css no longer mixes --ms-destructive at HOVER_ALPHA; update the hover model here",
   );
   for (const selector of [".ms-btn-destructive", ".ms-badge-destructive"]) {
-    const start = PRIMITIVES.indexOf(`${selector} {`);
-    const end = PRIMITIVES.indexOf("\n}", start);
-    assert.notEqual(start, -1, `primitives.css has no ${selector} block`);
-    assert.notEqual(end, -1, `primitives.css ${selector} block is not closed`);
-    const body = PRIMITIVES.slice(start, end);
+    const body = block(PRIMITIVES, "primitives.css", selector);
     assert.ok(
       body.includes("background-color: var(--ms-destructive);"),
       `${selector} no longer paints --ms-destructive`,
