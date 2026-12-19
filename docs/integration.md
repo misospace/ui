@@ -251,6 +251,14 @@ The primitives ship with these behaviors. Consumers must not undo them.
   label, as the status and priority badges on the reference page do.
 - Tables must use real `<table>`, `<th scope>`, and `<td>` markup. The CSS
   assumes semantic structure.
+- Wide tables scroll inside an `ms-table-scroll` wrapper. Make the wrapper a
+  keyboard-scrollable region: add `tabindex="0"`, `role="region"`, and an
+  `aria-label` that names the table, as the reference page does. Safari does
+  not focus overflow containers on its own, so the Tab stop is what lets a
+  keyboard user reach off-screen columns; arrow keys then scroll the wrapper.
+  Give the focused wrapper a visible focus indicator — the browser default
+  ring or your own `:focus-visible` style — and keep the native table markup
+  inside the wrapper.
 - Icons inside buttons are decorative by default. Mark them
   `aria-hidden="true"` and give the button an `aria-label`, as the reference
   page does.
@@ -273,7 +281,8 @@ tokens silently.
 
 - Primitives are fluid or intrinsic-sized by design. `ms-input` fills its
   container. Buttons and badges size to their content. Tables scroll inside
-  `ms-table-scroll`.
+  `ms-table-scroll`; see Accessibility expectations above for the keyboard
+  pattern that wrapper needs.
 - Page layout belongs to the consumer. The established Misospace shell
   pattern, used by Dispatch and demonstrated on the reference page, is:
   - a header with a bottom border on the card surface,
