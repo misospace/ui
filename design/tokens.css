@@ -29,7 +29,7 @@
 
   /* ------------------------------------------------------------------ */
   /* Color — light palette (HSL, Dispatch :root, except the AA-audited  */
-  /* destructive red documented at its definition below)                */
+  /* destructive red and input border, both documented below)           */
   /* ------------------------------------------------------------------ */
   --ms-background: hsl(0 0% 100%);
   --ms-foreground: hsl(222.2 84% 4.9%);
@@ -64,7 +64,16 @@
   --ms-destructive-foreground: hsl(210 40% 98%);
 
   --ms-border: hsl(214.3 31.8% 91.4%);
-  --ms-input: hsl(214.3 31.8% 91.4%);
+
+  /* WCAG AA audit (tests/contrast.test.js enforces the result): the
+     enabled .ms-input border is the control's only visual boundary while
+     unfocused, and WCAG AA non-text contrast (SC 1.4.11) asks for 3:1
+     against the adjacent color. Dispatch's light value,
+     hsl(214.3 31.8% 91.4%), measures only 1.23:1 on the default
+     background. Hue and saturation stay Dispatch's; lightness shifts to
+     55%, a clean round value that clears 3:1 with margin (3.69:1). The
+     dark theme fails the same way (1.37:1) and is shifted below. */
+  --ms-input: hsl(214.3 31.8% 55%);
   --ms-ring: hsl(222.2 84% 4.9%);
 
   /* ------------------------------------------------------------------ */
@@ -190,7 +199,11 @@
   --ms-destructive-foreground: hsl(210 40% 98%);
 
   --ms-border: hsl(217.2 32.6% 17.5%);
-  --ms-input: hsl(217.2 32.6% 17.5%);
+
+  /* Same AA non-text audit as the light theme: Dispatch's dark value,
+     hsl(217.2 32.6% 17.5%), measures 1.37:1 on the dark background.
+     Lightness shifts to 45% (3.65:1); hue and saturation unchanged. */
+  --ms-input: hsl(217.2 32.6% 45%);
   --ms-ring: hsl(212.7 26.8% 83.9%);
 
   /* The dark tinted background is much darker than the light one, so the
