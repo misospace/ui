@@ -20,31 +20,18 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const {
+  cssBlock: block,
+  hslToRgb,
+  contrastRatio,
+  propsOf,
+} = require("./helpers");
 
 const CSS = fs.readFileSync(path.join(__dirname, "..", "design", "tokens.css"), "utf8");
 const AA_NORMAL_TEXT = 4.5;
 const AA_NON_TEXT = 3;
 const TINT_ALPHA = 0.12;
 const HOVER_ALPHA = 0.9; // .ms-btn-destructive:hover mixes 90% destructive
-
-function block(source, file, name) {
-  const start = source.indexOf(`${name} {`);
-  assert.notEqual(start, -1, `${file} has no ${name} block`);
-  const end = source.indexOf("\n}", start);
-  assert.notEqual(end, -1, `${file} ${name} block is not closed`);
-  return source.slice(start, end);
-}
-
-function propsOf(name) {
-  const body = block(CSS, "tokens.css", name);
-  const props = {};
-  const re = /--ms-([a-z0-9-]+):\s*([^;]+);/g;
-  let match;
-  while ((match = re.exec(body)) !== null) {
-    props[match[1]] = match[2].trim();
-  }
-  return props;
-}
 
 function hexToRgb(hex) {
   const m = /^#([0-9a-f]{6})$/i.exec(hex);
@@ -53,52 +40,8 @@ function hexToRgb(hex) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-function hslToRgb(value) {
-  const m = /^hsl\((\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)%\)$/.exec(value);
-  assert.ok(m, `expected an hsl(h s% l%) color, got ${value}`);
-  const h = parseFloat(m[1]) / 360;
-  const s = parseFloat(m[2]) / 100;
-  const l = parseFloat(m[3]) / 100;
-  if (s === 0) {
-    const v = Math.round(l * 255);
-    return [v, v, v];
-  }
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  const channel = (t) => {
-    let tt = t;
-    if (tt < 0) tt += 1;
-    if (tt > 1) tt -= 1;
-    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
-    if (tt < 1 / 2) return q;
-    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
-    return p;
-  };
-  return [
-    Math.round(channel(h + 1 / 3) * 255),
-    Math.round(channel(h) * 255),
-    Math.round(channel(h - 1 / 3) * 255),
-  ];
-}
-
 function toRgb(value) {
   return value.startsWith("#") ? hexToRgb(value) : hslToRgb(value);
-}
-
-function luminance([r, g, b]) {
-  const lin = (c) => {
-    const v = c / 255;
-    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-function contrastRatio(a, b) {
-  const la = luminance(a);
-  const lb = luminance(b);
-  const hi = Math.max(la, lb);
-  const lo = Math.min(la, lb);
-  return (hi + 0.05) / (lo + 0.05);
 }
 
 // color-mix(in srgb, color X%, transparent) over an opaque backdrop composites
@@ -112,8 +55,8 @@ function tintOver(color, backdrop) {
   return blendOver(color, backdrop, TINT_ALPHA);
 }
 
-const lightProps = propsOf(":root");
-const darkProps = propsOf(".ms-dark");
+const lightProps = propsOf(CSS, ":root");
+const darkProps = propsOf(CSS, ".ms-dark");
 
 const statusTokenNames = Object.keys(lightProps)
   .filter((name) => name.startsWith("status-") || name.startsWith("priority-"))

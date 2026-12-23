@@ -13,6 +13,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { cssBlock } = require("./helpers");
 
 const CSS = fs.readFileSync(
   path.join(__dirname, "..", "design", "primitives.css"),
@@ -33,11 +34,7 @@ const VARIANT_SELECTORS = [
 ];
 
 function ruleBlock(selector) {
-  const start = CSS.indexOf(`${selector} {`);
-  assert.notEqual(start, -1, `primitives.css has no ${selector} rule`);
-  const end = CSS.indexOf("\n}", start);
-  assert.notEqual(end, -1, `the ${selector} rule is not closed`);
-  return CSS.slice(start, end);
+  return cssBlock(CSS, "primitives.css", selector, "rule");
 }
 
 test(".ms-btn and .ms-badge reset the UA link underline at rest", () => {
