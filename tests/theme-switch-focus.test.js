@@ -16,6 +16,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const {
+  cssBlock,
+  hslToRgb,
+  contrastRatio,
+  propsOf,
+} = require("./helpers");
 
 const root = path.join(__dirname, "..");
 const HTML = fs.readFileSync(path.join(root, "reference", "index.html"), "utf8");
@@ -30,78 +36,11 @@ const STYLE = HTML.slice(
 );
 
 function ruleBlock(selector) {
-  const start = STYLE.indexOf(`${selector} {`);
-  assert.notEqual(start, -1, `reference/index.html has no ${selector} rule`);
-  const end = STYLE.indexOf("}", start);
-  assert.notEqual(end, -1, `the ${selector} rule is not closed`);
-  return STYLE.slice(start, end);
+  return cssBlock(STYLE, "reference/index.html", selector, "rule");
 }
 
-function tokenBlock(source, name) {
-  const start = source.indexOf(`${name} {`);
-  assert.notEqual(start, -1, `tokens.css has no ${name} block`);
-  const end = source.indexOf("\n}", start);
-  assert.notEqual(end, -1, `tokens.css ${name} block is not closed`);
-  return source.slice(start, end);
-}
-
-function propsOf(name) {
-  const body = tokenBlock(CSS, name);
-  const props = {};
-  const re = /--ms-([a-z0-9-]+):\s*([^;]+);/g;
-  let match;
-  while ((match = re.exec(body)) !== null) {
-    props[match[1]] = match[2].trim();
-  }
-  return props;
-}
-
-function hslToRgb(value) {
-  const m = /^hsl\((\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)%\)$/.exec(value);
-  assert.ok(m, `expected an hsl(h s% l%) color, got ${value}`);
-  const h = parseFloat(m[1]) / 360;
-  const s = parseFloat(m[2]) / 100;
-  const l = parseFloat(m[3]) / 100;
-  if (s === 0) {
-    const v = Math.round(l * 255);
-    return [v, v, v];
-  }
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  const channel = (t) => {
-    let tt = t;
-    if (tt < 0) tt += 1;
-    if (tt > 1) tt -= 1;
-    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
-    if (tt < 1 / 2) return q;
-    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
-    return p;
-  };
-  return [
-    Math.round(channel(h + 1 / 3) * 255),
-    Math.round(channel(h) * 255),
-    Math.round(channel(h - 1 / 3) * 255),
-  ];
-}
-
-function luminance([r, g, b]) {
-  const lin = (c) => {
-    const v = c / 255;
-    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-function contrastRatio(a, b) {
-  const la = luminance(a);
-  const lb = luminance(b);
-  const hi = Math.max(la, lb);
-  const lo = Math.min(la, lb);
-  return (hi + 0.05) / (lo + 0.05);
-}
-
-const lightProps = propsOf(":root");
-const darkProps = propsOf(".ms-dark");
+const lightProps = propsOf(CSS, ":root");
+const darkProps = propsOf(CSS, ".ms-dark");
 
 test("the pressed option keeps its selected appearance", () => {
   const body = ruleBlock('.demo-theme-option[aria-pressed="true"]');
