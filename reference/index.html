@@ -259,11 +259,15 @@
           <span class="demo-brand-name">Misospace UI</span>
         </a>
         <nav class="ms-shell-nav demo-collapse-nav" aria-label="Reference sections">
-          <!-- The current section carries aria-current="page"; the shipped
-               .ms-shell-nav-link[aria-current="page"] rule draws the active
-               treatment. The page script below keeps it in sync with the
-               location hash, the way a real app's router would. -->
-          <a href="#buttons" class="ms-shell-nav-link" aria-current="page">Buttons</a>
+          <!-- The shipped .ms-shell-nav-link[aria-current="page"] rule draws
+               the active treatment. No link carries the attribute in the
+               static markup: the page starts at the About section, which has
+               no nav link, so a hard-coded mark would be false from the
+               first paint and would stay false with scripts off. The page
+               script below is the single source of truth — it marks the link
+               whose href matches the location hash, the way a real app's
+               router would. -->
+          <a href="#buttons" class="ms-shell-nav-link">Buttons</a>
           <a href="#badges" class="ms-shell-nav-link">Badges</a>
           <a href="#cards" class="ms-shell-nav-link">Cards</a>
           <a href="#inputs" class="ms-shell-nav-link">Inputs</a>
@@ -349,7 +353,7 @@
         </span>
       </div>
       <nav id="mobile-nav" class="demo-mobile-nav" aria-label="Reference sections" hidden>
-        <a href="#buttons" class="ms-shell-nav-link" aria-current="page">Buttons</a>
+        <a href="#buttons" class="ms-shell-nav-link">Buttons</a>
         <a href="#badges" class="ms-shell-nav-link">Badges</a>
         <a href="#cards" class="ms-shell-nav-link">Cards</a>
         <a href="#inputs" class="ms-shell-nav-link">Inputs</a>
@@ -751,28 +755,21 @@
         }
 
         // Keep the current nav link in sync with the location hash. The nav
-        // links are in-page section fragments, not separate routes, so a
-        // hard-coded aria-current="page" would leave one link highlighted
-        // after navigating to another section. The page script acts as the
-        // router: it marks the link whose href matches the current hash with
-        // aria-current="page" (in both the desktop nav and the collapsed
-        // panel) and clears it on the others. The very first sync preserves
-        // the static markup when there is no hash (the page sits at the top,
-        // the about section, which has no nav link); every later sync —
-        // including a return to no hash via the browser back button — clears
-        // the attribute so no link is left falsely highlighted.
+        // links are in-page section fragments, not separate routes, so the
+        // page script acts as the router and is the single source of truth
+        // for aria-current: on load and on every hashchange it marks the link
+        // whose href matches the current hash with aria-current="page" (in
+        // both the desktop nav and the collapsed panel) and clears it on the
+        // others. The page starts at the top, the about section, which has no
+        // nav link, so when no fragment matches — the initial visit, or a
+        // return to no hash via the browser back button — no link is marked
+        // and none is left falsely highlighted.
         var navLinks = Array.prototype.slice.call(
           document.querySelectorAll(".ms-shell-nav-link")
         );
-        var isInitialSync = true;
 
         function syncCurrentNavLink() {
           var hash = window.location.hash;
-          if (!hash && isInitialSync) {
-            isInitialSync = false;
-            return;
-          }
-          isInitialSync = false;
           navLinks.forEach(function (link) {
             if (hash && link.getAttribute("href") === hash) {
               link.setAttribute("aria-current", "page");

@@ -9,10 +9,11 @@
 //
 //   1. The current route is highlighted. The treatment keys off
 //      aria-current="page" (never a class), draws Courier's rounded accent
-//      background, and wins over the hover color change. The reference page
-//      marks the current route in both the desktop nav and the collapsed
-//      panel, and its script keeps the attribute in sync with the location
-//      hash so selecting a different section moves the highlight.
+//      background, and wins over the hover color change. The reference page's
+//      script is the single source of truth for the attribute: it marks the
+//      current route in both the desktop nav and the collapsed panel from the
+//      location hash, so selecting a different section moves the highlight and
+//      no link stays marked when no fragment matches.
 //   2. The shell is fluid. No shell rule may set max-width — a cap would
 //      reintroduce the hard width ceiling issue #42 removes — and the
 //      gutter token steps 16px -> 24px -> 32px at 640px and 1024px so
@@ -77,11 +78,20 @@ test("the active rule follows the hover rule so the treatment wins", () => {
   );
 });
 
-test("the reference page marks the current route in both navs", () => {
-  const marked = HTML.match(/<a\b[^>]*class="ms-shell-nav-link"[^>]*aria-current="page"/g);
-  assert.ok(
-    marked && marked.length >= 2,
-    "the desktop nav and the collapsed panel must both mark the current route",
+test("the reference page does not hard-code the current nav link", () => {
+  // The page starts at the About section, which has no nav link, so a static
+  // aria-current="page" would mark "Buttons" as current from the first paint
+  // — and forever when scripts are off. The page script is the single source
+  // of truth: it marks the link matching the hash in both the desktop nav and
+  // the collapsed panel. Pin the absence of a hard-coded mark so the static
+  // markup cannot regress to a false current route.
+  const marked = HTML.match(/<a\b[^>]*class="ms-shell-nav-link"[^>]*aria-current/g);
+  assert.equal(marked, null, "no nav link may carry a static aria-current");
+  const script = HTML.slice(HTML.lastIndexOf("<script>"));
+  assert.match(
+    script,
+    /querySelectorAll\("\.ms-shell-nav-link"\)/,
+    "the sync must cover both the desktop nav and the collapsed panel",
   );
 });
 
