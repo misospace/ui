@@ -11,7 +11,8 @@
 //      aria-current="page" (never a class), draws Courier's rounded accent
 //      background, and wins over the hover color change. The reference page
 //      marks the current route in both the desktop nav and the collapsed
-//      panel.
+//      panel, and its script keeps the attribute in sync with the location
+//      hash so selecting a different section moves the highlight.
 //   2. The shell is fluid. No shell rule may set max-width — a cap would
 //      reintroduce the hard width ceiling issue #42 removes — and the
 //      gutter token steps 16px -> 24px -> 32px at 640px and 1024px so
@@ -81,6 +82,48 @@ test("the reference page marks the current route in both navs", () => {
   assert.ok(
     marked && marked.length >= 2,
     "the desktop nav and the collapsed panel must both mark the current route",
+  );
+});
+
+test("the reference page syncs the current nav link with the location hash", () => {
+  // The nav links are in-page section fragments, not separate routes. A
+  // hard-coded aria-current="page" would leave "Buttons" highlighted and
+  // announced as current after navigating to another section, so the page
+  // script must manage the attribute at runtime: derive the current section
+  // from the location hash, set aria-current="page" on the matching link in
+  // both navs, clear it on the others, and re-run on hashchange. Pin the
+  // mechanism so the attribute cannot regress to a fixed, never-updated
+  // value. The inline page script is the last <script> block in the page.
+  const script = HTML.slice(HTML.lastIndexOf("<script>"));
+  assert.match(
+    script,
+    /hashchange/,
+    "the page must re-sync the current nav link on hashchange",
+  );
+  assert.match(
+    script,
+    /location\.hash/,
+    "the page must derive the current section from the location hash",
+  );
+  assert.match(
+    script,
+    /aria-current/,
+    "the page script must manage aria-current on the nav links",
+  );
+  assert.match(
+    script,
+    /setAttribute\("aria-current", "page"\)/,
+    "the page script must set aria-current=\"page\" on the matching link",
+  );
+  assert.match(
+    script,
+    /removeAttribute\("aria-current"\)/,
+    "the page script must clear aria-current on the non-matching links",
+  );
+  assert.match(
+    script,
+    /syncCurrentNavLink\(\);/,
+    "the page script must invoke the sync on load, not just define it",
   );
 });
 

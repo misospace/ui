@@ -259,9 +259,10 @@
           <span class="demo-brand-name">Misospace UI</span>
         </a>
         <nav class="ms-shell-nav demo-collapse-nav" aria-label="Reference sections">
-          <!-- The current route carries aria-current="page"; the shipped
+          <!-- The current section carries aria-current="page"; the shipped
                .ms-shell-nav-link[aria-current="page"] rule draws the active
-               treatment. A real app's router sets this on the active link. -->
+               treatment. The page script below keeps it in sync with the
+               location hash, the way a real app's router would. -->
           <a href="#buttons" class="ms-shell-nav-link" aria-current="page">Buttons</a>
           <a href="#badges" class="ms-shell-nav-link">Badges</a>
           <a href="#cards" class="ms-shell-nav-link">Cards</a>
@@ -748,6 +749,41 @@
         } else if (typeof wideViewport.addListener === "function") {
           wideViewport.addListener(closeMenuOnWide);
         }
+
+        // Keep the current nav link in sync with the location hash. The nav
+        // links are in-page section fragments, not separate routes, so a
+        // hard-coded aria-current="page" would leave one link highlighted
+        // after navigating to another section. The page script acts as the
+        // router: it marks the link whose href matches the current hash with
+        // aria-current="page" (in both the desktop nav and the collapsed
+        // panel) and clears it on the others. The very first sync preserves
+        // the static markup when there is no hash (the page sits at the top,
+        // the about section, which has no nav link); every later sync —
+        // including a return to no hash via the browser back button — clears
+        // the attribute so no link is left falsely highlighted.
+        var navLinks = Array.prototype.slice.call(
+          document.querySelectorAll(".ms-shell-nav-link")
+        );
+        var isInitialSync = true;
+
+        function syncCurrentNavLink() {
+          var hash = window.location.hash;
+          if (!hash && isInitialSync) {
+            isInitialSync = false;
+            return;
+          }
+          isInitialSync = false;
+          navLinks.forEach(function (link) {
+            if (hash && link.getAttribute("href") === hash) {
+              link.setAttribute("aria-current", "page");
+            } else {
+              link.removeAttribute("aria-current");
+            }
+          });
+        }
+
+        window.addEventListener("hashchange", syncCurrentNavLink);
+        syncCurrentNavLink();
       })();
     </script>
   </body>
