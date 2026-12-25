@@ -35,6 +35,7 @@ for f in \
   renovate.json \
   .github/labels.yaml \
   scripts/validate.sh \
+  scripts/visual-evidence.js \
   scripts/release-assets.sh
 do
   [ -f "$f" ] || fail "missing required file: $f"
