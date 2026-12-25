@@ -351,9 +351,9 @@
 
 /* Navigation: muted 14px links, 16px apart. Collapse the nav below the
  * width where it would collide with the actions — the reference page
- * wires a menu trigger and moves the nav, version, and sign-out into a
- * collapsed panel; the breakpoint depends on the app's label count, so
- * it stays page-local rather than baked into this stylesheet. */
+ * wires a menu trigger and moves the nav and version into a collapsed
+ * panel; the breakpoint depends on the app's label count, so it stays
+ * page-local rather than baked into this stylesheet. */
 .ms-shell-nav {
   display: flex;
   align-items: center;

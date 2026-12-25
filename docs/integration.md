@@ -315,9 +315,8 @@ issues. Do not retune shared tokens silently.
 - Collapse the navigation below the width where it would collide with the
   actions. The breakpoint depends on your label count, so it stays in your
   markup rather than in the shared CSS; the reference page collapses below
-  1280px into a menu panel that also carries the version and sign-out. Wire
-  the trigger with `aria-expanded` and `aria-controls`, as the reference page
-  does.
+  1280px into a menu panel that also carries the version. Wire the trigger
+  with `aria-expanded` and `aria-controls`, as the reference page does.
 - Do not stack competing layout rules on top of the shell, and do not retune
   the shell tokens per app. If a primitive or a shell class cannot adapt at
   some width, report it as a bug with a repro.

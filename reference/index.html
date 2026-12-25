@@ -118,19 +118,16 @@
       }
 
       /* Nav collapse (misospace/ui#42): below 1280px this page's seven nav
-         links, version label, and sign-out action would collide with the
-         right-side actions, so the nav cluster collapses into the menu
-         panel and the bar keeps the brand, the repository link, the theme
-         control, and the menu trigger. The breakpoint is page-local — it
-         depends on this page's label count — which is why the shipped
-         .ms-shell-nav carries no breakpoint of its own. */
+         links and version label would collide with the right-side actions,
+         so the nav cluster collapses into the menu panel and the bar keeps
+         the brand, the repository link, the theme control, and the menu
+         trigger. The breakpoint is page-local — it depends on this page's
+         label count — which is why the shipped .ms-shell-nav carries no
+         breakpoint of its own. */
       .demo-collapse-nav {
         display: none;
       }
       .demo-collapse-meta {
-        display: none;
-      }
-      .demo-signout-desktop {
         display: none;
       }
       @media (min-width: 1280px) {
@@ -139,9 +136,6 @@
         }
         .demo-collapse-meta {
           display: inline;
-        }
-        .demo-signout-desktop {
-          display: inline-flex;
         }
         .demo-menu-button {
           display: none;
@@ -257,7 +251,10 @@
   <body class="ms-shell">
     <header class="ms-shell-header">
       <div class="ms-shell-header-inner">
-        <a href="#about" class="ms-shell-brand">
+        <!-- The aria-label keeps the brand link named when the wordmark is
+             hidden at narrow widths (the mark alone is aria-hidden), so the
+             link never loses its accessible name. -->
+        <a href="#about" class="ms-shell-brand" aria-label="Misospace UI">
           <span class="ms-shell-brand-icon demo-brand-mark" aria-hidden="true">M</span>
           <span class="demo-brand-name">Misospace UI</span>
         </a>
@@ -275,11 +272,9 @@
         </nav>
         <span class="ms-shell-meta demo-collapse-meta">v0.1.0</span>
         <span class="ms-shell-actions">
-          <!-- Static demo of the sign-out slot: a real app wires its own
-               auth here and omits the control when signed out. -->
-          <button type="button" class="ms-btn ms-btn-ghost ms-btn-sm demo-signout-desktop">
-            Sign out
-          </button>
+          <!-- No sign-out control: this page ships no authentication, and the
+               shell contract omits unavailable actions instead of rendering a
+               dead control. A real app wires its own sign-out into this slot. -->
           <a
             href="https://github.com/misospace/ui"
             class="ms-btn ms-btn-ghost ms-btn-icon"
@@ -361,7 +356,6 @@
         <a href="#tokens" class="ms-shell-nav-link">Tokens</a>
         <a href="#typography" class="ms-shell-nav-link">Typography</a>
         <span class="ms-shell-meta">v0.1.0</span>
-        <button type="button" class="ms-btn ms-btn-ghost ms-btn-sm">Sign out</button>
       </nav>
     </header>
 
@@ -736,8 +730,7 @@
           setMenu(menuButton.getAttribute("aria-expanded") !== "true");
         });
         mobileNav.addEventListener("click", function (event) {
-          var tag = event.target.tagName;
-          if (tag === "A" || tag === "BUTTON") {
+          if (event.target.tagName === "A") {
             setMenu(false);
           }
         });

@@ -1,9 +1,10 @@
 "use strict";
 
 // Regression tests for the application shell (misospace/ui#42): the active
-// navigation state and the usable, uncapped width.
+// navigation state, the usable, uncapped width, and the shell's accessible
+// name and no-dead-control rules.
 //
-// The shell ships as opt-in ms-* classes plus --ms-shell-* tokens. Two
+// The shell ships as opt-in ms-* classes plus --ms-shell-* tokens. These
 // behaviors must not regress silently:
 //
 //   1. The current route is highlighted. The treatment keys off
@@ -17,6 +18,11 @@
 //      header, main, and footer stay aligned at every width. The nav
 //      collapse breakpoint stays page-local, because it depends on the
 //      app's label count.
+//   3. The brand link keeps an accessible name at every width: the wordmark
+//      hides below 520px and the mark alone is aria-hidden, so the name
+//      lives in the link's aria-label.
+//   4. No dead controls. Unavailable actions are omitted, not rendered
+//      inert — the reference page has no auth, so it renders no sign-out.
 //
 // Hermetic: plain file reads, node:test only, no dependencies.
 
@@ -153,12 +159,42 @@ test("the brand is one link with the icon and the product name", () => {
   assert.match(body, /text-decoration:\s*none;/);
   assert.match(body, /font-weight:\s*var\(--ms-font-bold\);/);
   assert.match(body, /color:\s*var\(--ms-foreground\);/);
-  assert.match(HTML, /<a href="#about" class="ms-shell-brand">/);
+  assert.match(HTML, /<a href="#about" class="ms-shell-brand"/);
   assert.match(
     HTML,
     /<span class="ms-shell-brand-icon demo-brand-mark"/,
     "the brand link must carry the icon box",
   );
+});
+
+test("the brand link keeps an accessible name when the wordmark hides", () => {
+  // The wordmark drops out below 520px and the mark alone is aria-hidden,
+  // so the link's accessible name must not depend on the wordmark: the
+  // aria-label carries it at every width.
+  assert.match(HTML, /<a href="#about" class="ms-shell-brand" aria-label="Misospace UI">/);
+  assert.match(
+    HTML,
+    /<span class="ms-shell-brand-icon demo-brand-mark" aria-hidden="true"/,
+    "the mark is decorative; the name lives on the link",
+  );
+  const hidesWordmark = cssBlock(HTML, "reference/index.html", "@media (max-width: 520px)");
+  assert.match(
+    hidesWordmark,
+    /\.demo-brand-name \{\s*display: none;/,
+    "the 520px rule must still hide the wordmark — the aria-label covers it",
+  );
+});
+
+test("the reference page renders no dead sign-out control", () => {
+  // Issue #42: omit actions that are unavailable. The page ships no
+  // authentication, so a sign-out control would be dead. Pin the rendered
+  // control, not the prose that explains its omission.
+  assert.doesNotMatch(
+    HTML,
+    /<(button|a)\b[^>]*>\s*Sign out/i,
+    "the page must not render a sign-out control, as a button or a link",
+  );
+  assert.doesNotMatch(HTML, /demo-signout/, "the sign-out demo styles must stay gone");
 });
 
 test("the reference shell is fluid and carries no width cap", () => {
