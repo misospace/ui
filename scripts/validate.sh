@@ -27,6 +27,7 @@ for f in \
   tests/contrast.test.js \
   tests/forced-colors.test.js \
   tests/release-assets.test.js \
+  tests/shell.test.js \
   LICENSE \
   version.txt \
   release-please-config.json \
@@ -34,6 +35,7 @@ for f in \
   renovate.json \
   .github/labels.yaml \
   scripts/validate.sh \
+  scripts/visual-evidence.js \
   scripts/release-assets.sh
 do
   [ -f "$f" ] || fail "missing required file: $f"

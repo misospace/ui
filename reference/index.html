@@ -31,32 +31,13 @@
         line-height: var(--ms-leading-base);
       }
 
-      /* App-shell pattern: header + centered main column, as used by
-         Dispatch (border-b header, max-width column, responsive padding). */
-      .demo-header {
-        border-bottom: 1px solid var(--ms-border);
-        background-color: var(--ms-card);
-      }
-      .demo-header-inner {
-        max-width: 80rem;
-        margin: 0 auto;
-        padding: var(--ms-space-4);
-        display: flex;
-        align-items: center;
-        gap: var(--ms-space-6);
-      }
-      .demo-brand {
-        display: flex;
-        align-items: center;
-        gap: var(--ms-space-3);
-        font-weight: var(--ms-font-bold);
-        font-size: var(--ms-text-lg);
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
+      /* The page frame is the shipped application shell (the ms-shell-*
+         classes from misospace/ui#42): a full-width header, a fluid main
+         column with no width cap, and a footer aligned on the same
+         gutter. Only the pieces the shipped CSS cannot know live here:
+         the brand mark's fill, the theme switch, and the nav collapse
+         below 1280px. */
       .demo-brand-mark {
-        width: 1.75rem;
-        height: 1.75rem;
         border-radius: var(--ms-radius-md);
         background-color: var(--ms-primary);
         color: var(--ms-primary-foreground);
@@ -65,25 +46,6 @@
         justify-content: center;
         font-size: var(--ms-text-sm);
         font-weight: var(--ms-font-bold);
-      }
-      .demo-nav {
-        display: none;
-        gap: var(--ms-space-4);
-        font-size: var(--ms-text-sm);
-      }
-      .demo-nav a {
-        color: var(--ms-muted-foreground);
-        text-decoration: none;
-      }
-      .demo-nav a:hover {
-        color: var(--ms-foreground);
-      }
-      .demo-header-spacer {
-        margin-left: auto;
-        flex-shrink: 0;
-        display: flex;
-        align-items: center;
-        gap: var(--ms-space-2);
       }
       /* Three-way theme switch: Light / Dark / System. Selected state is
          conveyed by aria-pressed plus a filled style, so it is visible to
@@ -138,18 +100,11 @@
       .demo-mobile-nav {
         border-top: 1px solid var(--ms-border);
         background-color: var(--ms-card);
-        padding: var(--ms-space-3) var(--ms-space-4);
+        padding: var(--ms-space-3) var(--ms-shell-gutter);
         display: flex;
         flex-direction: column;
         gap: var(--ms-space-2);
         font-size: var(--ms-text-sm);
-      }
-      .demo-mobile-nav a {
-        color: var(--ms-muted-foreground);
-        text-decoration: none;
-      }
-      .demo-mobile-nav a:hover {
-        color: var(--ms-foreground);
       }
       [hidden] {
         display: none !important;
@@ -162,9 +117,25 @@
         }
       }
 
-      @media (min-width: 640px) {
-        .demo-nav {
+      /* Nav collapse (misospace/ui#42): below 1280px this page's seven nav
+         links and version label would collide with the right-side actions,
+         so the nav cluster collapses into the menu panel and the bar keeps
+         the brand, the repository link, the theme control, and the menu
+         trigger. The breakpoint is page-local — it depends on this page's
+         label count — which is why the shipped .ms-shell-nav carries no
+         breakpoint of its own. */
+      .demo-collapse-nav {
+        display: none;
+      }
+      .demo-collapse-meta {
+        display: none;
+      }
+      @media (min-width: 1280px) {
+        .demo-collapse-nav {
           display: flex;
+        }
+        .demo-collapse-meta {
+          display: inline;
         }
         .demo-menu-button {
           display: none;
@@ -174,11 +145,6 @@
         }
       }
 
-      .demo-main {
-        max-width: 80rem;
-        margin: 0 auto;
-        padding: var(--ms-space-6) var(--ms-space-4);
-      }
       .demo-section {
         margin-bottom: var(--ms-space-8);
       }
@@ -269,13 +235,6 @@
         color: var(--ms-muted-foreground);
         font-family: ui-monospace, monospace;
       }
-      .demo-footer {
-        border-top: 1px solid var(--ms-border);
-        margin-top: var(--ms-space-8);
-        padding: var(--ms-space-4) 0 var(--ms-space-8);
-        font-size: var(--ms-text-xs);
-        color: var(--ms-muted-foreground);
-      }
       .demo-icon {
         width: 1rem;
         height: 1rem;
@@ -289,23 +248,59 @@
       }
     </style>
   </head>
-  <body>
-    <header class="demo-header">
-      <div class="demo-header-inner">
-        <span class="demo-brand">
-          <span class="demo-brand-mark" aria-hidden="true">M</span>
+  <body class="ms-shell">
+    <header class="ms-shell-header">
+      <div class="ms-shell-header-inner">
+        <!-- The aria-label keeps the brand link named when the wordmark is
+             hidden at narrow widths (the mark alone is aria-hidden), so the
+             link never loses its accessible name. -->
+        <a href="#about" class="ms-shell-brand" aria-label="Misospace UI">
+          <span class="ms-shell-brand-icon demo-brand-mark" aria-hidden="true">M</span>
           <span class="demo-brand-name">Misospace UI</span>
-        </span>
-        <nav class="demo-nav" aria-label="Reference sections">
-          <a href="#buttons">Buttons</a>
-          <a href="#badges">Badges</a>
-          <a href="#cards">Cards</a>
-          <a href="#inputs">Inputs</a>
-          <a href="#tables">Tables</a>
-          <a href="#tokens">Tokens</a>
-          <a href="#typography">Typography</a>
+        </a>
+        <nav class="ms-shell-nav demo-collapse-nav" aria-label="Reference sections">
+          <!-- The shipped .ms-shell-nav-link[aria-current="page"] rule draws
+               the active treatment. No link carries the attribute in the
+               static markup: the page starts at the About section, which has
+               no nav link, so a hard-coded mark would be false from the
+               first paint and would stay false with scripts off. The page
+               script below is the single source of truth — it marks the link
+               whose href matches the location hash, the way a real app's
+               router would. -->
+          <a href="#buttons" class="ms-shell-nav-link">Buttons</a>
+          <a href="#badges" class="ms-shell-nav-link">Badges</a>
+          <a href="#cards" class="ms-shell-nav-link">Cards</a>
+          <a href="#inputs" class="ms-shell-nav-link">Inputs</a>
+          <a href="#tables" class="ms-shell-nav-link">Tables</a>
+          <a href="#tokens" class="ms-shell-nav-link">Tokens</a>
+          <a href="#typography" class="ms-shell-nav-link">Typography</a>
         </nav>
-        <span class="demo-header-spacer">
+        <span class="ms-shell-meta demo-collapse-meta">v0.1.0</span>
+        <span class="ms-shell-actions">
+          <!-- No sign-out control: this page ships no authentication, and the
+               shell contract omits unavailable actions instead of rendering a
+               dead control. A real app wires its own sign-out into this slot. -->
+          <a
+            href="https://github.com/misospace/ui"
+            class="ms-btn ms-btn-ghost ms-btn-icon"
+            aria-label="GitHub repository"
+          >
+            <svg
+              class="demo-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"
+              />
+              <path d="M9 18c-4.51 2-5-2-7-2" />
+            </svg>
+          </a>
           <span class="demo-theme-switch" role="group" aria-label="Theme preference">
             <button
               type="button"
@@ -358,24 +353,28 @@
         </span>
       </div>
       <nav id="mobile-nav" class="demo-mobile-nav" aria-label="Reference sections" hidden>
-        <a href="#buttons">Buttons</a>
-        <a href="#badges">Badges</a>
-        <a href="#cards">Cards</a>
-        <a href="#inputs">Inputs</a>
-        <a href="#tables">Tables</a>
-        <a href="#tokens">Tokens</a>
-        <a href="#typography">Typography</a>
+        <a href="#buttons" class="ms-shell-nav-link">Buttons</a>
+        <a href="#badges" class="ms-shell-nav-link">Badges</a>
+        <a href="#cards" class="ms-shell-nav-link">Cards</a>
+        <a href="#inputs" class="ms-shell-nav-link">Inputs</a>
+        <a href="#tables" class="ms-shell-nav-link">Tables</a>
+        <a href="#tokens" class="ms-shell-nav-link">Tokens</a>
+        <a href="#typography" class="ms-shell-nav-link">Typography</a>
+        <span class="ms-shell-meta">v0.1.0</span>
       </nav>
     </header>
 
-    <main class="demo-main">
+    <main class="ms-shell-main">
       <section class="demo-section" id="about">
         <h2>Misospace UI</h2>
         <p>
           The shared design system for Misospace applications. These primitives
           are plain CSS plus one small theme script — no framework, no runtime
           dependencies, no CDN. The visual identity is Dispatch's: same palette,
-          same type, same component shapes.
+          same type, same component shapes. The page frame itself is shipped
+          too: the opt-in <code>ms-shell-*</code> classes — full-width header,
+          fluid main column with no width cap, gutters that step 16/24/32px,
+          and a navigation that marks the current route.
         </p>
       </section>
 
@@ -684,15 +683,18 @@
         </div>
       </section>
 
-      <footer class="demo-footer">
+    </main>
+
+    <footer class="ms-shell-footer">
+      <div class="ms-shell-footer-inner">
         <p style="margin: 0">
           misospace/ui — AGPL-3.0-only. Shipped assets live in
           <code>design/</code>; everything on this page outside those files is
           demo scaffolding. Integration, pinning, and release contract:
           <code>docs/integration.md</code>.
         </p>
-      </footer>
-    </main>
+      </div>
+    </footer>
 
     <script>
       /* Page-local demo behavior — not part of the shipped design system. */
@@ -737,6 +739,48 @@
             setMenu(false);
           }
         });
+        // Crossing into the wide layout force-hides the panel; close it so
+        // aria-expanded never stays "true" on a hidden menu. Feature-checked
+        // listener registration, the same pattern design/theme.js uses.
+        var wideViewport = window.matchMedia("(min-width: 1280px)");
+        function closeMenuOnWide(event) {
+          if (event.matches) {
+            setMenu(false);
+          }
+        }
+        if (typeof wideViewport.addEventListener === "function") {
+          wideViewport.addEventListener("change", closeMenuOnWide);
+        } else if (typeof wideViewport.addListener === "function") {
+          wideViewport.addListener(closeMenuOnWide);
+        }
+
+        // Keep the current nav link in sync with the location hash. The nav
+        // links are in-page section fragments, not separate routes, so the
+        // page script acts as the router and is the single source of truth
+        // for aria-current: on load and on every hashchange it marks the link
+        // whose href matches the current hash with aria-current="page" (in
+        // both the desktop nav and the collapsed panel) and clears it on the
+        // others. The page starts at the top, the about section, which has no
+        // nav link, so when no fragment matches — the initial visit, or a
+        // return to no hash via the browser back button — no link is marked
+        // and none is left falsely highlighted.
+        var navLinks = Array.prototype.slice.call(
+          document.querySelectorAll(".ms-shell-nav-link")
+        );
+
+        function syncCurrentNavLink() {
+          var hash = window.location.hash;
+          navLinks.forEach(function (link) {
+            if (hash && link.getAttribute("href") === hash) {
+              link.setAttribute("aria-current", "page");
+            } else {
+              link.removeAttribute("aria-current");
+            }
+          });
+        }
+
+        window.addEventListener("hashchange", syncCurrentNavLink);
+        syncCurrentNavLink();
       })();
     </script>
   </body>

@@ -17,12 +17,19 @@ repository's visual language. The consumer contract lives in
 
 ```text
 design/tokens.css       --ms-* tokens: light + dark palettes, type, spacing,
-                         radii, control metrics, status/priority colors
-design/primitives.css   ms-* classes: button, badge, card, input, table
+                         radii, control metrics, shell metrics,
+                         status/priority colors
+design/primitives.css   ms-* classes: button, badge, card, input, table,
+                         application shell
 design/theme.js         window.msTheme: light/dark/system, no dependencies
 reference/index.html    static demo page, both themes, page-local demo code
+reference/evidence/     generated light/dark screenshots + report.json
+                         (issue #42 visual evidence, regenerate with the
+                         script below; not part of the shipped assets)
 docs/                   integration contract, authentication intent
 scripts/validate.sh     the CI checks (also runnable locally)
+scripts/visual-evidence.js  reproducible browser evidence generator; needs a
+                         headless Chrome/Chromium binary, not part of CI
 scripts/release-assets.sh  the release publish guard: never replaces a
                          published asset
 tests/                  regression tests: theme contract, WCAG AA contrast
