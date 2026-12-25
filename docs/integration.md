@@ -16,8 +16,8 @@ The `design/` directory is the entire public surface.
 
 | File | What it is |
 | --- | --- |
-| `design/tokens.css` | `--ms-*` custom properties: colors for both themes, typography, spacing, radii, control metrics, and status colors. The file has no element selectors, so loading it cannot restyle your page by itself. |
-| `design/primitives.css` | `ms-*` classes: button, badge, card, input, and table. Load tokens.css first. |
+| `design/tokens.css` | `--ms-*` custom properties: colors for both themes, typography, spacing, radii, control metrics, shell metrics, and status colors. The file has no element selectors, so loading it cannot restyle your page by itself. |
+| `design/primitives.css` | `ms-*` classes: button, badge, card, input, table, and the opt-in application shell (header, navigation, actions, main, footer). Load tokens.css first. |
 | `design/theme.js` | Light/dark/system handling with no dependencies. It exposes `window.msTheme`. |
 
 Everything else in this repository, including the reference page, exists for
@@ -240,8 +240,9 @@ The primitives ship with these behaviors. Consumers must not undo them.
 - Focus: every interactive primitive shows a visible focus ring on
   `:focus-visible`, built from the `--ms-ring` token with a
   `--ms-background` offset. Forced-colors modes suppress box-shadow, so
-  `.ms-btn` and `.ms-input` also carry a `Highlight` outline fallback for
-  those modes. Do not remove focus outlines without replacing them.
+  `.ms-btn`, `.ms-input`, `.ms-shell-nav-link`, and `.ms-shell-brand` also
+  carry a `Highlight` outline fallback for those modes. Do not remove focus
+  outlines without replacing them.
 - Disabled state: buttons drop pointer events and fade. Inputs show a
   not-allowed cursor. Keep disabled controls in the DOM so screen readers
   still announce them.
@@ -280,21 +281,46 @@ in `tests/contrast.test.js`. Audit contrast for your own usage contexts,
 especially any new small text on tinted backgrounds. Report problems as
 issues. Do not retune shared tokens silently.
 
-## Responsive layout expectations
+## Application shell
 
 - Primitives are fluid or intrinsic-sized by design. `ms-input` fills its
   container. Buttons and badges size to their content. Tables scroll inside
   `ms-table-scroll`; see Accessibility expectations above for the keyboard
   pattern that wrapper needs.
-- Page layout belongs to the consumer. The established Misospace shell
-  pattern, used by Dispatch and demonstrated on the reference page, is:
-  - a header with a bottom border on the card surface,
-  - a centered column with `max-width: 80rem`,
-  - padding steps from `--ms-space-4` on small screens up to wider steps at
-    the `sm` and `lg` breakpoints,
-  - a nav that collapses into a menu button below about 640px.
-- Do not add breakpoints or layout rules to shared CSS. If a primitive cannot
-  adapt at some width, report it as a bug with a repro.
+- Page layout is standardized, not left to each consumer. `design/` ships an
+  opt-in application shell: `ms-shell` stacks the page, `ms-shell-header` and
+  `ms-shell-header-inner` draw the full-width header, `ms-shell-brand`,
+  `ms-shell-nav`, `ms-shell-nav-link`, and `ms-shell-meta` draw the brand
+  link, the navigation, and the version label, `ms-shell-actions` holds the
+  right-side controls, `ms-shell-main` is the content column, and
+  `ms-shell-footer` with `ms-shell-footer-inner` closes the page. Add the
+  classes to your own markup; they style nothing on their own.
+- The shell is fluid. No `max-width` caps the shell or the dashboard, so
+  content reflows cleanly from 768px to ultrawide widths without horizontal
+  scrolling. Header, main, and footer edges align on `--ms-shell-gutter`,
+  which steps 16px below 640px, 24px from 640px, and 32px from 1024px. Keep
+  readable limits on individual forms, dialogs, and prose inside main; let
+  grids adapt and tables use the available width — scrolling inside
+  `ms-table-scroll` — before they wrap.
+- The header contract: full width, a bottom border on the card surface, 16px
+  vertical padding, a 28px app icon, and a bold 18px product name forming one
+  link to the app root, with 12px between icon and name and 24px before the
+  navigation. Navigation links are muted 14px with 16px gaps. The current
+  route carries `aria-current="page"` and renders with the rounded accent
+  background; your router sets the attribute, so the state never lives in a
+  class. A subdued 12px version label follows the navigation. Right-side
+  actions — sign out, repository link, theme control — sit in that order on
+  the trailing edge. Omit actions that are unavailable; never render a dead
+  control.
+- Collapse the navigation below the width where it would collide with the
+  actions. The breakpoint depends on your label count, so it stays in your
+  markup rather than in the shared CSS; the reference page collapses below
+  1280px into a menu panel that also carries the version and sign-out. Wire
+  the trigger with `aria-expanded` and `aria-controls`, as the reference page
+  does.
+- Do not stack competing layout rules on top of the shell, and do not retune
+  the shell tokens per app. If a primitive or a shell class cannot adapt at
+  some width, report it as a bug with a repro.
 
 ## Proposing changes
 

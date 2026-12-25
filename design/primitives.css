@@ -2,7 +2,8 @@
  * Misospace UI — primitives
  *
  * Plain-CSS implementations of Dispatch's core UI components (button, badge,
- * card, input, table), rendered with the tokens from design/tokens.css.
+ * card, input, table) and its application shell (header, navigation, actions,
+ * main column, footer), rendered with the tokens from design/tokens.css.
  * Load tokens.css first.
  *
  * Contract:
@@ -289,6 +290,159 @@
 }
 
 /* -------------------------------------------------------------------- */
+/* Application shell                                                     */
+/* -------------------------------------------------------------------- */
+
+/* The shared page frame (misospace/ui#42): a full-width header, a fluid
+ * main column, and a footer whose edges align on one gutter. Opt-in: add
+ * these classes to your own markup; nothing here restyles an element on
+ * its own. The shell is fluid — no max-width caps the shell or the
+ * dashboard — so content reflows from 768px to ultrawide without
+ * horizontal scrolling. Readable limits belong to prose, forms, and
+ * dialogs inside main. */
+
+/* Wrapper that stacks header, main, and footer, so a short page still
+ * pushes the footer to the bottom. Put it on <body> or a full-height
+ * wrapper. */
+.ms-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* Full-width header on the card surface with a bottom border. */
+.ms-shell-header {
+  border-bottom: 1px solid var(--ms-border);
+  background-color: var(--ms-card);
+}
+
+/* Header row: brand, navigation, and right-side actions on one line.
+ * The horizontal padding is the shell gutter, so the header edges align
+ * with main and footer at every width. */
+.ms-shell-header-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--ms-shell-nav-gap);
+  padding: var(--ms-shell-header-block) var(--ms-shell-gutter);
+}
+
+/* Brand: the app icon and the product name form one link to the app
+ * root. The foreground token is the theme's text color — near-white in
+ * dark mode, the dark foreground in light mode. */
+.ms-shell-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--ms-shell-brand-gap);
+  flex-shrink: 0;
+  color: var(--ms-foreground);
+  font-size: var(--ms-text-lg);
+  font-weight: var(--ms-font-bold);
+  letter-spacing: var(--ms-tracking-tight);
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+/* App icon box: 28px, reserved for the consumer's logo or mark. */
+.ms-shell-brand-icon {
+  width: var(--ms-shell-icon);
+  height: var(--ms-shell-icon);
+  flex-shrink: 0;
+}
+
+/* Navigation: muted 14px links, 16px apart. Collapse the nav below the
+ * width where it would collide with the actions — the reference page
+ * wires a menu trigger and moves the nav, version, and sign-out into a
+ * collapsed panel; the breakpoint depends on the app's label count, so
+ * it stays page-local rather than baked into this stylesheet. */
+.ms-shell-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--ms-shell-link-gap);
+  font-size: var(--ms-text-sm);
+}
+
+.ms-shell-nav-link {
+  padding: var(--ms-space-1) var(--ms-space-2);
+  border-radius: var(--ms-radius-sm);
+  color: var(--ms-muted-foreground);
+  text-decoration: none;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.ms-shell-nav-link:hover {
+  color: var(--ms-foreground);
+}
+
+/* Active route: the rounded accent background Courier uses for its
+ * current page. The app's router marks the current link with
+ * aria-current="page"; the style keys off the attribute, so the state
+ * never lives in a class and screen readers announce it. Ordered after
+ * :hover so the active treatment wins over the hover color change. */
+.ms-shell-nav-link[aria-current="page"] {
+  background-color: var(--ms-accent);
+  color: var(--ms-accent-foreground);
+}
+
+.ms-shell-nav-link:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--ms-background),
+    0 0 0 4px var(--ms-ring);
+}
+
+.ms-shell-brand:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--ms-background),
+    0 0 0 4px var(--ms-ring);
+}
+
+/* Subdued version label, shown after the navigation. */
+.ms-shell-meta {
+  flex-shrink: 0;
+  color: var(--ms-muted-foreground);
+  font-size: var(--ms-text-xs);
+}
+
+/* Right-side actions — sign out, repository link, theme control — in
+ * the order the app needs, pushed to the trailing edge. Omit actions
+ * that are unavailable; never render a dead control. */
+.ms-shell-actions {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--ms-shell-actions-gap);
+}
+
+/* Fluid main column: full width minus the gutters, no cap. box-sizing is
+ * load-bearing: width: 100% plus horizontal padding must stay inside the
+ * viewport, or the column overflows by two gutters at every width. Tables
+ * use the available width and scroll inside ms-table-scroll before they
+ * wrap; grids adapt to the column. */
+.ms-shell-main {
+  box-sizing: border-box;
+  flex: 1;
+  width: 100%;
+  padding: var(--ms-space-6) var(--ms-shell-gutter);
+}
+
+/* Footer: the same gutters as header and main, so the three edges
+ * align. */
+.ms-shell-footer {
+  border-top: 1px solid var(--ms-border);
+  background-color: var(--ms-card);
+}
+
+.ms-shell-footer-inner {
+  padding: var(--ms-space-3) var(--ms-shell-gutter);
+  color: var(--ms-muted-foreground);
+  font-size: var(--ms-text-sm);
+}
+
+/* -------------------------------------------------------------------- */
 /* Motion preference                                                     */
 /* -------------------------------------------------------------------- */
 
@@ -296,7 +450,8 @@
   .ms-btn,
   .ms-badge,
   .ms-input,
-  .ms-table tbody tr {
+  .ms-table tbody tr,
+  .ms-shell-nav-link {
     transition: none;
   }
 }
@@ -310,7 +465,9 @@
  * in the system palette; the 2px width and 2px offset mirror the ring. */
 @media (forced-colors: active) {
   .ms-btn:focus-visible,
-  .ms-input:focus-visible {
+  .ms-input:focus-visible,
+  .ms-shell-nav-link:focus-visible,
+  .ms-shell-brand:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }

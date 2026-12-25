@@ -136,6 +136,27 @@
   --ms-shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
 
   /* ------------------------------------------------------------------ */
+  /* Application shell (misospace/ui#42)                                */
+  /* ------------------------------------------------------------------ */
+  /* Metrics for the shared header, navigation, main column, and footer
+     frame. They mirror Dispatch's header shape (28px icon, 18px bold
+     product name, 12px icon-to-name gap, 24px before the navigation,
+     muted 14px links 16px apart, 16px header padding) minus Dispatch's
+     max-width: the shell is fluid, with no ceiling on the shell or the
+     dashboard. --ms-shell-gutter steps 16px -> 24px -> 32px at the
+     media queries below; use it for the horizontal padding of every
+     shell edge so header, main, and footer stay aligned. Readable
+     limits belong to prose, forms, and dialogs inside main, not to the
+     shell. */
+  --ms-shell-gutter: var(--ms-space-4); /* 16px below 640px */
+  --ms-shell-header-block: var(--ms-space-4); /* header vertical padding */
+  --ms-shell-icon: 1.75rem; /* 28px app icon */
+  --ms-shell-brand-gap: var(--ms-space-3); /* 12px icon to product name */
+  --ms-shell-nav-gap: var(--ms-space-6); /* 24px before the navigation */
+  --ms-shell-link-gap: var(--ms-space-4); /* 16px between nav links */
+  --ms-shell-actions-gap: var(--ms-space-2); /* 8px between right actions */
+
+  /* ------------------------------------------------------------------ */
   /* Semantic status colors — light theme                               */
   /* Hue families and the tinted treatment come from Dispatch           */
   /* LABEL_COLORS (src/types/index.ts). Rendered as saturated text on a */
@@ -164,6 +185,24 @@
   --ms-priority-p1: #b24c05;
   --ms-priority-p2: #866705;
   --ms-priority-p3: #157b3b;
+}
+
+/*
+ * Shell gutter steps (misospace/ui#42): 16px horizontal gutters below
+ * 640px, 24px from 640px, 32px from 1024px. One token steps through the
+ * breakpoints, so every shell edge — header, main, footer — moves
+ * together and stays aligned at any width.
+ */
+@media (min-width: 640px) {
+  :root {
+    --ms-shell-gutter: var(--ms-space-6);
+  }
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --ms-shell-gutter: var(--ms-space-8);
+  }
 }
 
 /*

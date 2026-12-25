@@ -17,8 +17,10 @@ repository's visual language. The consumer contract lives in
 
 ```text
 design/tokens.css       --ms-* tokens: light + dark palettes, type, spacing,
-                         radii, control metrics, status/priority colors
-design/primitives.css   ms-* classes: button, badge, card, input, table
+                         radii, control metrics, shell metrics,
+                         status/priority colors
+design/primitives.css   ms-* classes: button, badge, card, input, table,
+                         application shell
 design/theme.js         window.msTheme: light/dark/system, no dependencies
 reference/index.html    static demo page, both themes, page-local demo code
 docs/                   integration contract, authentication intent

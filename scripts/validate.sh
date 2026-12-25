@@ -27,6 +27,7 @@ for f in \
   tests/contrast.test.js \
   tests/forced-colors.test.js \
   tests/release-assets.test.js \
+  tests/shell.test.js \
   LICENSE \
   version.txt \
   release-please-config.json \

@@ -12,8 +12,8 @@ consumers written in Go, Python, or anything else.
 
 | Path | Purpose |
 | --- | --- |
-| `design/tokens.css` | Design tokens: colors for both themes, typography, spacing, radii, control metrics, status colors. |
-| `design/primitives.css` | Core primitives: button, badge, card, input, table. |
+| `design/tokens.css` | Design tokens: colors for both themes, typography, spacing, radii, control metrics, shell metrics, status colors. |
+| `design/primitives.css` | Core primitives: button, badge, card, input, table — plus the opt-in application shell. |
 | `design/theme.js` | Light/dark/system theme handling (`window.msTheme`). |
 | `reference/index.html` | Static reference page showing every primitive in both themes. |
 | `docs/integration.md` | The consumer contract: pinning, integrity, bundling, theming, accessibility. |
