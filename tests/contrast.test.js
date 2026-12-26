@@ -1,7 +1,8 @@
 "use strict";
 
 // Regression test for the shared status/priority badge colors, the
-// destructive control colors, and the enabled input border (misospace/ui).
+// destructive control colors, the enabled input border, and the muted
+// foreground text pairings (misospace/ui).
 //
 // Badges render each status/priority token as saturated text on a 12% tint of
 // itself over the active theme background (see reference/index.html and
@@ -197,4 +198,60 @@ test("input border checks stay in sync with primitives.css", () => {
     outline.includes("border-color: var(--ms-input);"),
     ".ms-btn-outline no longer paints --ms-input; the shared-boundary note is stale",
   );
+});
+
+// Muted foreground text: .ms-input::placeholder paints --ms-muted-foreground
+// on the input's --ms-background, .ms-table th paints it on the page
+// background, and the shell's .ms-shell-nav-link, .ms-shell-meta, and
+// .ms-shell-footer-inner paint it on --ms-card (the header and footer paint
+// that token; design/primitives.css). All of these are normal text, so each
+// pairing must clear 4.5:1 in both themes. The nav link's hover and active
+// states switch to --ms-foreground and --ms-accent-foreground, so the base
+// rule is the pairing under test.
+
+for (const theme of ["light", "dark"]) {
+  const props = theme === "light" ? lightProps : darkProps;
+  const fg = toRgb(props["muted-foreground"]);
+
+  for (const bgName of ["background", "card"]) {
+    test(`muted foreground ${theme} theme text on --ms-${bgName} meets WCAG AA`, () => {
+      const ratio = contrastRatio(fg, toRgb(props[bgName]));
+      assert.ok(
+        ratio >= AA_NORMAL_TEXT,
+        `muted foreground: ${theme} theme on ${bgName} ratio ${ratio.toFixed(2)} is below ${AA_NORMAL_TEXT}:1`,
+      );
+    });
+  }
+}
+
+test("muted foreground checks stay in sync with primitives.css", () => {
+  const placeholder = block(PRIMITIVES, "primitives.css", ".ms-input::placeholder");
+  assert.ok(
+    placeholder.includes("color: var(--ms-muted-foreground);"),
+    ".ms-input::placeholder no longer paints --ms-muted-foreground",
+  );
+  const input = block(PRIMITIVES, "primitives.css", ".ms-input");
+  assert.ok(
+    input.includes("background-color: var(--ms-background);"),
+    ".ms-input no longer paints --ms-background; the placeholder pairing note is stale",
+  );
+  for (const selector of [
+    ".ms-table th",
+    ".ms-shell-nav-link",
+    ".ms-shell-meta",
+    ".ms-shell-footer-inner",
+  ]) {
+    const body = block(PRIMITIVES, "primitives.css", selector);
+    assert.ok(
+      body.includes("color: var(--ms-muted-foreground);"),
+      `${selector} no longer paints --ms-muted-foreground; the shared pairing note is stale`,
+    );
+  }
+  for (const selector of [".ms-shell-header", ".ms-shell-footer"]) {
+    const body = block(PRIMITIVES, "primitives.css", selector);
+    assert.ok(
+      body.includes("background-color: var(--ms-card);"),
+      `${selector} no longer paints --ms-card; the shell pairing note is stale`,
+    );
+  }
 });
