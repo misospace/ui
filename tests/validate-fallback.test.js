@@ -5,7 +5,10 @@
 // python3 or node, whichever is present, so a machine without python3 still
 // validates both instead of exiting 0 with a warn. Each case hides python3
 // from PATH and runs the real scripts/validate.sh against a temporary copy of
-// the repository, so the tests exercise the actual CI gate.
+// the repository, so the tests exercise the actual CI gate. The last case
+// also pins that the design-file discovery in checks 4-5
+// (misospace/ui#57) runs on that python3-free PATH: discovery must add no
+// runtime dependency of its own.
 //
 // Hermetic: no network, no dependencies beyond node:test. The copy's
 // validate.sh runs the test suite itself (check 12); MS_UI_NAMESPACING_FIXTURE
@@ -102,4 +105,15 @@ t("passes a clean repo without python3, with both checks running", () => {
   assert.match(output, /ok: version\.txt matches release-please manifest/);
   assert.doesNotMatch(output, /skipping JSON parse check/);
   assert.doesNotMatch(output, /skipping version\.txt\/manifest check/);
+});
+
+t("runs the design-file discovery without python3", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), "\nbutton { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:\d+: selector "button" is not scoped under an ms- class/
+  );
 });

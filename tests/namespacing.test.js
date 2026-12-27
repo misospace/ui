@@ -1,7 +1,10 @@
 "use strict";
 
 // Regression tests for the ms- namespacing check in scripts/validate.sh
-// (misospace/ui#17).
+// (misospace/ui#17), plus the design-file discovery for checks 4-5
+// (misospace/ui#57): both gates must scan every file under design/ instead
+// of a hard-coded pair, and only design/tokens.css may carry the ':root'
+// theme scope.
 //
 // The check must reject element selectors, universal/global resets, unscoped
 // comma-separated branches, ':root' outside tokens.css, and custom properties
@@ -265,3 +268,102 @@ t("keeps reported line numbers accurate across a multi-line comment", () => {
     )
   );
 });
+
+// Discovery (misospace/ui#57): checks 4-5 must gate every design file, not
+// just the hard-coded tokens.css/primitives.css pair. The self-containment
+// (check 4) cases live here because this file's harness already runs the
+// real validate.sh against a mutated repo copy.
+
+t("rejects @import in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), '\n@import "other.css";\n');
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design assets reference external resources/);
+});
+
+t("rejects url() in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(
+    path.join(root, "design", "extra.css"),
+    "\n.ms-card { background: url(x.png); }\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design assets reference external resources/);
+});
+
+t("rejects an http(s) URL in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(
+    path.join(root, "design", "extra.css"),
+    "\n/* docs: https://example.com/icons */\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design assets reference external resources/);
+});
+
+t("rejects an unscoped selector in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), "\nbutton { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:\d+: selector "button" is not scoped under an ms- class/
+  );
+});
+
+t("rejects an unprefixed custom property in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(
+    path.join(root, "design", "extra.css"),
+    "\n.ms-card { --rogue-token: red; }\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:\d+: custom property --rogue-token is not prefixed --ms-/
+  );
+});
+
+t("rejects the :root theme scope in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), "\n:root { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:\d+: selector ":root" is not scoped under an ms- class/
+  );
+});
+
+t("passes a scoped new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), "\n.ms-card { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /All checks passed\./);
+});
+
+// The scan fails closed on a discovered file it cannot read: scanning it
+// empty would let a violating file through. Skipped under root, where a
+// 0o000 file is still readable.
+t(
+  "rejects an unreadable new design CSS file",
+  { skip: typeof process.geteuid === "function" && process.geteuid() === 0 },
+  () => {
+    const root = makeRepoCopy();
+    const file = path.join(root, "design", "extra.css");
+    fs.writeFileSync(file, "\n.ms-card { color: red; }\n");
+    fs.chmodSync(file, 0o000);
+    const { status, output } = runValidate(root);
+    assert.equal(status, 1, output);
+    assert.match(
+      output,
+      /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:0: cannot read the file/
+    );
+  }
+);

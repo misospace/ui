@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # CI-equivalent checks for misospace/ui. Mirrors .github/workflows/ci.yaml.
-# Dependency-free: bash + grep/sed/sort/comm/awk; the JSON/version checks run
-# on python3 (stdlib only) or node, whichever is present — both are
+# Dependency-free: bash + grep/sed/sort/comm/awk/find; the JSON/version checks
+# run on python3 (stdlib only) or node, whichever is present — both are
 # preinstalled on CI runners. Locally, they warn + skip only when neither is.
 #
 set -euo pipefail
@@ -78,14 +78,18 @@ else
 fi
 
 # 4. design/ is self-contained: no external resources, no network access,
-#    no framework leakage. Consumers bundle these files offline.
-if grep -RniE '@import|url\(|https?://' design/tokens.css design/primitives.css; then
-  fail "design CSS references external resources"
+#    no framework leakage. Consumers bundle these files offline. The scan
+#    discovers every file under design/ — recursive grep, the same discovery
+#    the token scan below uses — so a new file is gated from the day it
+#    lands. -r (not -R) skips symlinks, FIFOs, and devices instead of
+#    following or blocking on them.
+if grep -rniE '@import|url\(|https?://' design/; then
+  fail "design assets reference external resources"
 fi
 if grep -RniE 'fetch\(|XMLHttpRequest|import[ (]|require\(|document\.write|https?://' design/theme.js; then
   fail "design/theme.js reaches the network or uses dynamic loading"
 fi
-if grep -RniE 'tailwind|react|vue|angular|jquery|bootstrap' design/; then
+if grep -rniE 'tailwind|react|vue|angular|jquery|bootstrap' design/; then
   fail "design assets mention a frontend framework"
 fi
 ok "design assets are self-contained"
@@ -94,9 +98,21 @@ ok "design assets are self-contained"
 #    shipped CSS is scoped under an ms- class, ':root' is the theme scope in
 #    tokens.css only, and every custom property is prefixed --ms-. Element
 #    selectors, universal/global resets, and unscoped comma-separated branches
-#    fail here — including inside @media blocks. tests/namespacing.test.js is
-#    the regression coverage for this check.
-if ! namespacing_violations="$(awk -v tokens=design/tokens.css -v primitives=design/primitives.css -f - <<'AWK'
+#    fail here — including inside @media blocks. The scan discovers every CSS
+#    file under design/ (one path per line, regular files only: symlinks,
+#    FIFOs, and devices are not shipped assets and must not block or bypass
+#    the scan), so a new file is gated from the day it lands. ':root' policy:
+#    design/tokens.css is the only discovered file that may carry the ':root'
+#    theme scope; every other discovered CSS file must scope every selector
+#    under an ms- class. tests/namespacing.test.js is the regression coverage
+#    for this check.
+if ! design_css_files="$(find design -type f -iname '*.css' | LC_ALL=C sort)"; then
+  fail "cannot list the CSS files under design/"
+fi
+if [ -z "$design_css_files" ]; then
+  fail "no CSS files found under design/"
+fi
+if ! namespacing_violations="$(MS_UI_DESIGN_CSS="$design_css_files" awk -f - <<'AWK'
 function report(path, line, msg) {
   printf "%s:%d: %s\n", path, line, msg
   nv++
@@ -314,9 +330,19 @@ function walk(css, path, allow_root, base,   pos, n, brace, prelude, end, depth,
   }
 }
 
-function process(path, allow_root,   css, line) {
+function process(path, allow_root,   css, line, rc) {
   css = ""
-  while ((getline line < path) > 0) css = css line "\n"
+  rc = getline line < path
+  if (rc < 0) {
+    # The file cannot be read: fail closed instead of scanning it empty.
+    close(path)
+    report(path, 0, "cannot read the file")
+    return
+  }
+  while (rc > 0) {
+    css = css line "\n"
+    rc = getline line < path
+  }
   close(path)
   css = strip_comments(css)
   check_custom_props(css, path)
@@ -325,9 +351,14 @@ function process(path, allow_root,   css, line) {
 
 BEGIN {
   nv = 0
-  # tokens.css carries the ':root' theme scope; primitives.css may not.
-  process(tokens, 1)
-  process(primitives, 0)
+  # MS_UI_DESIGN_CSS carries the discovered CSS files, one path per line.
+  # Only design/tokens.css may carry the ':root' theme scope; every other
+  # discovered file is processed without it.
+  nf = split(ENVIRON["MS_UI_DESIGN_CSS"], files, "\n")
+  for (i = 1; i <= nf; i++) {
+    if (files[i] == "") continue
+    process(files[i], files[i] == "design/tokens.css" ? 1 : 0)
+  }
   if (nv > 0) exit 1
 }
 AWK
