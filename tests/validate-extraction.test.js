@@ -291,6 +291,179 @@ t("fails when a stylesheet link does not carry rel=stylesheet", () => {
   assert.match(output, /FAIL: reference page does not load design\/primitives\.css/);
 });
 
+t("fails when the theme.js script is a data block", () => {
+  const root = makeRepoCopy();
+  // type="application/json" is a data block: the browser does not process the
+  // script and never fetches its src, so the theme behavior never loads even
+  // though the tag names the asset. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type="application/json" src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
+});
+
+t("fails when the theme.js script is nomodule", () => {
+  const root = makeRepoCopy();
+  // nomodule runs the script only in user agents without module support; the
+  // reference environment supports modules, so the script never executes and
+  // the theme behavior never loads. Same class as the data block: an attribute
+  // that prevents execution. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script nomodule src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
+});
+
+t("fails when a stylesheet is linked behind media that never applies", () => {
+  const root = makeRepoCopy();
+  // media="not all" matches no environment, so the browser never applies the
+  // stylesheet and the page never gets its styles, even though the tag names
+  // the asset. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    'href="../design/tokens.css" />',
+    'href="../design/tokens.css" media="not all" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a class is defined only in a stylesheet linked behind media that never applies", () => {
+  const root = makeRepoCopy();
+  // The media="not all" link does not apply, so extra.css is not loaded: the
+  // class it defines has no styles on the page and fails as unloaded, the same
+  // way a class defined only in a file the page never links does.
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: #0f172a;\n}\n"
+  );
+  const html = readPage(root);
+  const mutated = html
+    .replace(
+      /(<link[^>]*design\/primitives\.css[^>]*>)/,
+      '$1\n    <link rel="stylesheet" href="../design/extra.css" media="not all">'
+    )
+    .replace(/(<body[^>]*>)/, '$1\n    <span class="ms-extraction-extra"></span>');
+  assert.notEqual(mutated, html, "anchors not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in the reference page are defined only in design CSS the page does not load:/
+  );
+  assert.match(
+    output,
+    /ms-extraction-extra \(reference\/index\.html:\d+\) defined in design\/extra\.css/
+  );
+});
+
+t("passes when the theme.js script declares a JavaScript MIME type with parameters", () => {
+  const root = makeRepoCopy();
+  // text/javascript is a classic script and the MIME parameters are stripped
+  // before the essence match, so the theme loads and the gate stays green —
+  // the fix must not raise a false verdict on a real executable script type.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type="text/javascript; charset=utf-8" src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when the theme.js script is a module", () => {
+  const root = makeRepoCopy();
+  // type="module" is a JavaScript module script: it executes and fetches its
+  // src, so the theme loads and the gate stays green.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type="module" src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a stylesheet is linked with media=all", () => {
+  const root = makeRepoCopy();
+  // media="all" (any case) applies in every environment, so the styles load
+  // and the gate stays green — the fix must not raise a false verdict on a
+  // stylesheet that does apply.
+  const html = readPage(root);
+  const mutated = html
+    .replace(
+      'href="../design/tokens.css" />',
+      'href="../design/tokens.css" media="all" />'
+    )
+    .replace(
+      'href="../design/primitives.css" />',
+      'href="../design/primitives.css" media="ALL" />'
+    );
+  assert.notEqual(mutated, html, "asset links not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when the theme.js script type is the empty string", () => {
+  const root = makeRepoCopy();
+  // type="" is a classic script (HTML Standard 4.12.1), so the theme loads and
+  // the gate stays green — the empty-string branch must not be a false verdict.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type="" src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when the theme.js script type carries surrounding whitespace", () => {
+  const root = makeRepoCopy();
+  // A MIME type is parsed with its surrounding HTTP whitespace stripped, so
+  // type=" text/javascript " is text/javascript: a classic script. The scan
+  // trims the value before the essence match; this pins that trim.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type=" text/javascript " src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a stylesheet media value carries surrounding whitespace", () => {
+  const root = makeRepoCopy();
+  // media=" all " is media="all" once the value is trimmed: the stylesheet
+  // applies and the gate stays green. This pins the media trim.
+  const html = readPage(root);
+  const mutated = html.replace(
+    'href="../design/tokens.css" />',
+    'href="../design/tokens.css" media=" all " />'
+  );
+  assert.notEqual(mutated, html, "tokens link not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails when an undefined class follows a <!-- inside an attribute value", () => {
   const root = makeRepoCopy();
   // "<!--" inside title="..." is attribute text to the browser, but a

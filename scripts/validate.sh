@@ -390,10 +390,13 @@ ok "design CSS selectors and custom properties are namespaced"
 #    never sees.
 #    An asset counts only when a real <link rel="stylesheet" href> or
 #    <script src> outside any <template> carries the exact page-relative path
-#    of the shipped file; a value that merely contains the path, a link that
-#    does not apply CSS, or a tag inside inert template content does not
-#    count. tests/validate-extraction.test.js is the regression
-#    coverage for all three checks.
+#    of the shipped file AND the browser would actually apply or run it: a
+#    link whose media never applies (only an absent or "all" media counts), a
+#    script whose type is a data block or that is nomodule (never executed in a
+#    module-supporting browser), a value that merely contains the path, or a
+#    tag inside inert template content does not count. tests/
+#    validate-extraction.test.js is the regression coverage for all three
+#    checks.
 #    A class used on the page must carry styles on the page: the defined-class
 #    set is the shipped CSS, but a class defined only in a design CSS file
 #    the page does not link fails check 8 as unloaded — the contributing
@@ -779,6 +782,46 @@ function rel_is_stylesheet(rel,   nr, r, t) {
   return 0
 }
 
+# True when a <link rel="stylesheet">'s media attribute lets the CSS apply to
+# the page. A stylesheet with no media attribute, or with media="all" (trimmed,
+# ASCII case-insensitive), applies in every media environment; the shipped
+# design styles must apply unconditionally. Any other media value is a media
+# query whose match depends on the environment — the scan does not model it —
+# so the stylesheet does not count and check 8 fails closed on it (HTML
+# Standard: the media attribute is a media query; "all" matches everything).
+function link_media_applies(has_media, media,   v) {
+  if (!has_media) return 1
+  v = media
+  sub(/^[[:space:]]+/, "", v)
+  sub(/[[:space:]]+$/, "", v)
+  return tolower(v) == "all"
+}
+
+# True when a <script> executes in the reference environment — a user agent
+# with module-script support — so its src is fetched and run. The type
+# attribute decides (HTML Standard 4.12.1): absent or the empty string is a
+# classic script; "module" is a JavaScript module script; a JavaScript MIME
+# type essence match is a classic script. Any other value is a data block: the
+# user agent does not process it, and its src never loads. nomodule runs the
+# script only in user agents without module support, so it never runs in the
+# reference environment. The essence list is MIME Sniffing 4.6, matched after
+# stripping MIME parameters (the essence is type/subtype without them).
+function script_executes(has_type, type, has_nomodule,   v) {
+  if (has_nomodule) return 0
+  if (!has_type) return 1
+  v = type
+  sub(/^[[:space:]]+/, "", v)
+  sub(/[[:space:]]+$/, "", v)
+  v = tolower(v)
+  # "" and "module" match the whole (trimmed) value, not a MIME essence: a
+  # value that only becomes one of them after stripping MIME parameters
+  # (e.g. "module;x") is a data block, so they are tested before the strip.
+  if (v == "" || v == "module") return 1
+  sub(/;.*$/, "", v)
+  sub(/[[:space:]]+$/, "", v)
+  return index(JS_MIME_ESSENCES, " " v " ") > 0
+}
+
 # Scan css text for var() references. Every --ms-* name is recorded as a use;
 # useloc[] keeps the first site as "<file>:<line>". The function name is read
 # the way a browser reads it: an identifier decoded from CSS escapes, matched
@@ -865,6 +908,11 @@ function scan_css(text, file, base,   n, i, j, k, start, c, name, pos, vstart, p
 }
 
 BEGIN {
+  # JavaScript MIME type essences (MIME Sniffing 4.6), space-delimited for a
+  # whole-token match. A <script> whose type matches one of these is a classic
+  # script and executes; any other type value is a data block.
+  JS_MIME_ESSENCES = " application/ecmascript application/javascript application/x-ecmascript application/x-javascript text/ecmascript text/javascript text/javascript1.0 text/javascript1.1 text/javascript1.2 text/javascript1.3 text/javascript1.4 text/javascript1.5 text/jscript text/livescript text/x-ecmascript text/x-javascript "
+
   # The shipped design files, one path per line, discovered by the caller.
   # Every one is CSS or the theme script; a file of any other type is
   # reported, not skipped, so a var() use inside it fails the gate instead
@@ -1050,19 +1098,26 @@ BEGIN {
     # <script src> that loads theme.js is one).
     count = parse_attrs(tag)
     # Per-tag asset state. A <link> loads a stylesheet only when its rel
-    # says stylesheet and its href is exactly the shipped asset's path; a
-    # <script> loads theme.js only when its src is exactly that path. A
-    # value that merely contains the path does not resolve to the asset
-    # ("../design/tokens.css.missing"), and a link whose rel is not
-    # stylesheet does not apply the CSS — neither counts, so check 8 fails
+    # says stylesheet, its media lets the CSS apply, and its href is exactly
+    # the shipped asset's path; a <script> loads theme.js only when it
+    # executes (its type is not a data block and it is not nomodule) and its
+    # src is exactly that path. A value that merely contains the path does not
+    # resolve to the asset ("../design/tokens.css.missing"), and a link whose
+    # rel is not stylesheet, whose media never applies, or whose script never
+    # executes does not carry the asset — none of them count, so check 8 fails
     # closed. When an attribute repeats, the browser keeps the first
     # occurrence, so the first one wins.
     tag_rel = ""
     tag_rel_seen = 0
     tag_href = ""
     tag_src = ""
+    tag_media = ""
+    tag_type = ""
     has_href = 0
     has_src = 0
+    has_media = 0
+    has_type = 0
+    has_nomodule = 0
     has_base_href = 0
     for (k = 1; k <= count; k++) {
       an = tolower(ATTR_NAME[k])
@@ -1101,31 +1156,44 @@ BEGIN {
         if (!tag_rel_seen) { tag_rel = ATTR_VAL[k]; tag_rel_seen = 1 }
       } else if (lname == "link" && an == "href") {
         if (!has_href) { tag_href = ATTR_VAL[k]; has_href = 1 }
+      } else if (lname == "link" && an == "media") {
+        if (!has_media) { tag_media = ATTR_VAL[k]; has_media = 1 }
       } else if (lname == "script" && an == "src") {
         if (!has_src) { tag_src = ATTR_VAL[k]; has_src = 1 }
+      } else if (lname == "script" && an == "type") {
+        if (!has_type) { tag_type = ATTR_VAL[k]; has_type = 1 }
+      } else if (lname == "script" && an == "nomodule") {
+        has_nomodule = 1
       } else if (lname == "base" && an == "href") {
         has_base_href = 1
       }
     }
-    # The asset verdicts, after the attribute loop: rel and href must agree
-    # within one tag. The href or src must be exactly the page-relative path
-    # of the shipped asset — the page is reference/index.html, so the assets
-    # sit one directory up. Any other spelling (a suffix, a query, another
-    # case, a normalized detour) does not match this exact path and is not
-    # counted, so check 8 fails closed on it. Template content is inert: a
-    # link or script tag inside a <template> does not load, so it never
-    # counts toward check 8. A stylesheet the page loads also feeds the
-    # defined-class set, mapped to its design/ path; the set is built after
-    # the walk, and an href that maps to no discovered file simply adds no
-    # definitions.
+    # The asset verdicts, after the attribute loop: rel, href, and media must
+    # agree within one <link>, and src, type, and nomodule within one
+    # <script>. The href or src must be exactly the page-relative path of the
+    # shipped asset — the page is reference/index.html, so the assets sit one
+    # directory up. Any other spelling (a suffix, a query, another case, a
+    # normalized detour) does not match this exact path and is not counted, so
+    # check 8 fails closed on it. A tag that names the path but does not carry
+    # the asset also does not count: a <link> whose rel is not stylesheet or
+    # whose media never applies (media_applies), and a <script> whose type is a
+    # data block or that is nomodule (script_executes) — the browser fetches
+    # neither the CSS nor the script, so the page never gets the styles or the
+    # behavior. Template content is inert: a link or script tag inside a
+    # <template> does not load, so it never counts toward check 8. A stylesheet
+    # the page loads also feeds the defined-class set, mapped to its design/
+    # path; the set is built after the walk, and an href that maps to no
+    # discovered file simply adds no definitions.
     if (tpl_depth == 0) {
-      if (lname == "link" && has_href && rel_is_stylesheet(tag_rel)) {
+      if (lname == "link" && has_href && rel_is_stylesheet(tag_rel) &&
+          link_media_applies(has_media, tag_media)) {
         if (tag_href == "../design/tokens.css") asset["tokens"] = 1
         if (tag_href == "../design/primitives.css") asset["primitives"] = 1
         if (substr(tag_href, 1, 10) == "../design/")
           loadedcss["design/" substr(tag_href, 11)] = 1
       }
-      if (lname == "script" && has_src && tag_src == "../design/theme.js") asset["theme"] = 1
+      if (lname == "script" && has_src && tag_src == "../design/theme.js" &&
+          script_executes(has_type, tag_type, has_nomodule)) asset["theme"] = 1
     }
     # A <base href> element sets the document base URL the browser parses
     # the page's relative URLs against — the asset hrefs and the
@@ -1295,17 +1363,20 @@ ok "all ms-* classes used in the reference page are defined"
 
 # 8. The reference page loads the shipped assets: each one must be carried by
 #    a real <link rel="stylesheet" href> or <script src> attribute whose value
-#    is exactly the page-relative path of the shipped file. A path that only
-#    occurs in text — an HTML comment, prose, a script string — does not count,
-#    and neither does a value that merely contains the path ("...css.missing")
-#    or a link that does not apply CSS (no rel="stylesheet"). A page carrying
-#    a <base href> element fails the scan at check 7 before this check runs:
-#    the browser would resolve these paths against the base, not the page.
-#    The page's class wiring is verified here too, after the asset verdicts:
-#    a class used on the page must be defined in CSS the page loads. A class
-#    defined only in a design CSS file the page does not link has no styles
-#    on the page, so it fails here — after the asset greps, so a page missing
-#    asset tags still reports the asset failure first.
+#    is exactly the page-relative path of the shipped file, and the browser
+#    must actually apply or run it. A path that only occurs in text — an HTML
+#    comment, prose, a script string — does not count, and neither does a value
+#    that merely contains the path ("...css.missing"), a link that does not
+#    apply CSS (no rel="stylesheet", or a media query that never matches the
+#    page), or a script that never executes (a data-block type, or nomodule in
+#    a module-supporting browser). A page carrying a <base href> element fails
+#    the scan at check 7 before this check runs: the browser would resolve
+#    these paths against the base, not the page. The page's class wiring is
+#    verified here too, after the asset verdicts: a class used on the page must
+#    be defined in CSS the page loads. A class defined only in a design CSS
+#    file the page does not link — or links only behind a media query that does
+#    not apply — has no styles on the page, so it fails here, after the asset
+#    greps, so a page missing asset tags still reports the asset failure first.
 for pair in tokens:design/tokens.css primitives:design/primitives.css theme:design/theme.js; do
   grep -q "^ASSET ${pair%%:*}$" <<<"$scan" ||
     fail "reference page does not load ${pair#*:}"
