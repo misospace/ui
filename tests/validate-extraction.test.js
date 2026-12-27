@@ -291,6 +291,73 @@ t("fails when a stylesheet link does not carry rel=stylesheet", () => {
   assert.match(output, /FAIL: reference page does not load design\/primitives\.css/);
 });
 
+t("fails when an undefined class follows a <!-- inside an attribute value", () => {
+  const root = makeRepoCopy();
+  // "<!--" inside title="..." is attribute text to the browser, but a
+  // comment-open to a pre-pass that is not tag-aware: it eats everything up
+  // to the next "-->", the undefined span below included, and check 7 passes
+  // silently. The tag-aware pre-pass keeps the span, so the class is seen.
+  // (misospace/ui#53 review finding.)
+  const html = readPage(root);
+  const snippet =
+    '\n    <span title="<!--"></span>\n' +
+    '    <span class="ms-no-such-class"></span>\n' +
+    '    <!-- real --><span title="<!--"></span>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//
+  );
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when an undefined token follows a /* inside a CSS string", () => {
+  const root = makeRepoCopy();
+  // content: "/*" is a string, not a comment opener. A stripper that is not
+  // string-aware reads the /* as a comment and swallows the var() below up to
+  // the */ in the next string, hiding the undefined token. (misospace/ui#53
+  // review finding.)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "/*";\n  color: var(--ms-no-such-token);\n  content: "*/";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when a fake asset tag in script text rides a </scriptx> prefix", () => {
+  const root = makeRepoCopy();
+  const html = readPage(root);
+  // Drop the real load tags. The page then carries a script whose text holds
+  // </scriptx> — not a close tag, the browser keeps the element open — plus
+  // fake asset tags. A scanner that ends raw text at the </script prefix reads
+  // the fake tags as markup and counts them; the boundary-aware scanner keeps
+  // them as script text, so check 8 fails. (misospace/ui#53 review finding.)
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const fake =
+    '\n    <script>\n' +
+    '      var t = "</scriptx>";\n' +
+    '      fake <link rel="stylesheet" href="../design/tokens.css"> ' +
+    '<link rel="stylesheet" href="../design/primitives.css"> ' +
+    '<script src="../design/theme.js">\n' +
+    "    </script>\n";
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + fake);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);

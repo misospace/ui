@@ -250,6 +250,26 @@ t("reports each selector branch at its own line inside a nested block", () => {
   );
 });
 
+t("rejects an unscoped selector hidden behind a /* inside a CSS string", () => {
+  const root = makeRepoCopy();
+  // The /* in content: "/*" is string content, not a comment opener. A
+  // stripper that is not string-aware reads it as a comment and swallows the
+  // unscoped selector below — the trailing comment's */ closes the false
+  // comment, so the namespacing check would pass silently. The string-aware
+  // stripper keeps the selector in view. (misospace/ui#53 review finding.)
+  mutateDesign(
+    root,
+    "primitives.css",
+    '\n.ms-string-test { content: "/*"; }\n.unscoped-after-string { color: red; }\n/* real comment */\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /selector "\.unscoped-after-string" is not scoped under an ms- class/
+  );
+});
+
 t("rejects a rule hidden behind a statement at-rule", () => {
   const root = makeRepoCopy();
   mutateDesign(root, "primitives.css", "\n@layer base;\nbutton { color: red; }\n");

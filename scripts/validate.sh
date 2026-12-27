@@ -110,14 +110,21 @@ function lineof(css, pos,   tmp, c) {
 }
 
 # Strip /* */ comments, keeping every line (and so every line number) intact.
-function strip_comments(css,   out, n, lines, i, line, s, d, in_c) {
+# Strings are preserved, as in strip_css_comments: a /* or */ inside a "..."
+# or '...' string is string content, not a comment delimiter, and a backslash
+# inside a string escapes the next character. Without this, content: "/*" in
+# the shipped CSS would open a comment and hide every selector after it.
+function strip_comments(css,   out, n, lines, i, line, s, d, in_c, in_s, esc, c) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
+  in_s = ""
+  esc = 0
   for (i = 1; i <= n; i++) {
     line = lines[i]
     s = ""
     while (length(line) > 0) {
+      c = substr(line, 1, 1)
       if (in_c) {
         d = index(line, "*/")
         if (d == 0) {
@@ -126,16 +133,33 @@ function strip_comments(css,   out, n, lines, i, line, s, d, in_c) {
           line = substr(line, d + 2)
           in_c = 0
         }
-      } else {
-        d = index(line, "/*")
-        if (d == 0) {
-          s = s line
-          line = ""
+      } else if (in_s != "") {
+        if (esc) {
+          s = s c
+          esc = 0
+          line = substr(line, 2)
+        } else if (c == "\\") {
+          s = s c
+          esc = 1
+          line = substr(line, 2)
+        } else if (c == in_s) {
+          s = s c
+          in_s = ""
+          line = substr(line, 2)
         } else {
-          s = s substr(line, 1, d - 1)
-          line = substr(line, d + 2)
-          in_c = 1
+          s = s c
+          line = substr(line, 2)
         }
+      } else if (c == "\"" || c == "'") {
+        s = s c
+        in_s = c
+        line = substr(line, 2)
+      } else if (substr(line, 1, 2) == "/*") {
+        line = substr(line, 3)
+        in_c = 1
+      } else {
+        s = s c
+        line = substr(line, 2)
       }
     }
     out = out s "\n"
@@ -388,51 +412,90 @@ function readfile(path,   line, s) {
 }
 
 # Strip HTML comments, keeping every newline inside them so reported line
-# numbers stay file-absolute. An unterminated comment swallows the rest of
-# the file; that is reported, not silently dropped. The pre-pass is not
-# tag-aware: a "<!--" inside an attribute value is taken for a comment open
-# (the same trade-off the shell version label check makes), which fails the
-# gate closed rather than passing a region it cannot read.
-function strip_html_comments(html,   out, i, n, seg, end, span, k, c, nl, cstart) {
+# numbers stay file-absolute. An unterminated comment swallows the rest of the
+# file; that is reported, not silently dropped. The pre-pass is tag-aware: it
+# tracks when it is inside a tag and inside a quoted attribute value, so a
+# "<!--" there is attribute text, not a comment open. Only a "<!--" in text
+# between tags opens a comment. Without this, title="<!--" would eat the
+# markup that follows it up to the next "-->" and let an undefined class slip
+# through check 7.
+function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j, nl, cstart) {
   out = ""
   n = length(html)
   i = 1
+  in_tag = 0
+  in_q = ""
   while (i <= n) {
-    seg = index(substr(html, i), "<!--")
-    if (seg == 0) {
-      out = out substr(html, i)
-      break
+    c = substr(html, i, 1)
+    if (in_tag) {
+      # Inside a tag. A quoted attribute value runs to its matching quote
+      # (HTML has no backslash escapes in attribute values), so a "<!--"
+      # inside it is just text. A ">" outside quotes ends the tag.
+      if (in_q != "") {
+        if (c == in_q) in_q = ""
+        out = out c
+        i++
+      } else if (c == "\"" || c == "'") {
+        in_q = c
+        out = out c
+        i++
+      } else if (c == ">") {
+        in_tag = 0
+        out = out c
+        i++
+      } else {
+        out = out c
+        i++
+      }
+    } else if (substr(html, i, 4) == "<!--") {
+      # A comment in text between tags: skip to -->, keeping its newlines.
+      cstart = i
+      i += 4
+      seg = index(substr(html, i), "-->")
+      if (seg == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, cstart) " an HTML comment is never closed"
+        break
+      }
+      span = substr(html, i, seg + 2)
+      k = gsub(/\n/, "\n", span)
+      nl = ""
+      for (j = 0; j < k; j++) nl = nl "\n"
+      out = out nl
+      i += seg + 2
+    } else if (c == "<" && (substr(html, i + 1, 1) ~ /[A-Za-z]/ || substr(html, i + 1, 1) == "!" || (substr(html, i + 1, 1) == "/" && substr(html, i + 2, 1) ~ /[A-Za-z]/))) {
+      # A tag opens: <name, </name, or <!doctype / <!other.
+      in_tag = 1
+      out = out c
+      i++
+    } else {
+      # Text, or a "<" that does not open a tag.
+      out = out c
+      i++
     }
-    out = out substr(html, i, seg - 1)
-    cstart = i + seg - 1
-    i = i + seg + 3
-    end = index(substr(html, i), "-->")
-    if (end == 0) {
-      print "PAGE_UNREC " page ":" line_of(html, cstart) " an HTML comment is never closed"
-      break
-    }
-    span = substr(html, i, end + 2)
-    k = gsub(/\n/, "\n", span)
-    nl = ""
-    for (c = 0; c < k; c++) nl = nl "\n"
-    out = out nl
-    i = i + end + 2
   }
   return out
 }
 
 # Strip /* */ comments, keeping every line (and so every line number) intact.
-# `file` and `base` shape the report for an unterminated comment; the text's
-# first line is file line `base`.
-function strip_css_comments(css, file, base,   out, n, lines, i, line, s, d, in_c, cstart) {
+# Strings are preserved: a /* or */ inside a "..." or '...' string is string
+# content, not a comment delimiter, so content: "/*" does not open a comment
+# and swallow the rest of the rule (and the var() uses in it). A backslash
+# inside a string escapes the next character, and a string may continue on the
+# next line. `file` and `base` shape the reports for an unterminated comment or
+# string; the text's first line is file line `base`.
+function strip_css_comments(css, file, base,   out, n, lines, i, line, s, d, in_c, cstart, in_s, sstart, esc, c) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
+  in_s = ""
+  esc = 0
   for (i = 1; i <= n; i++) {
     line = lines[i]
     s = ""
     while (length(line) > 0) {
+      c = substr(line, 1, 1)
       if (in_c) {
+        # Inside a comment: skip to */; strings do not apply inside one.
         d = index(line, "*/")
         if (d == 0) {
           line = ""
@@ -440,23 +503,47 @@ function strip_css_comments(css, file, base,   out, n, lines, i, line, s, d, in_
           line = substr(line, d + 2)
           in_c = 0
         }
-      } else {
-        d = index(line, "/*")
-        if (d == 0) {
-          s = s line
-          line = ""
+      } else if (in_s != "") {
+        # Inside a string: copy to the closing quote, honoring backslash
+        # escapes, so an escaped quote does not end the string early.
+        if (esc) {
+          s = s c
+          esc = 0
+          line = substr(line, 2)
+        } else if (c == "\\") {
+          s = s c
+          esc = 1
+          line = substr(line, 2)
+        } else if (c == in_s) {
+          s = s c
+          in_s = ""
+          line = substr(line, 2)
         } else {
-          s = s substr(line, 1, d - 1)
-          cstart = i
-          line = substr(line, d + 2)
-          in_c = 1
+          s = s c
+          line = substr(line, 2)
         }
+      } else if (c == "\"" || c == "'") {
+        # A quote outside a comment opens a string.
+        s = s c
+        in_s = c
+        sstart = i
+        line = substr(line, 2)
+      } else if (substr(line, 1, 2) == "/*") {
+        # A /* outside a string and a comment opens a comment.
+        line = substr(line, 3)
+        in_c = 1
+        cstart = i
+      } else {
+        s = s c
+        line = substr(line, 2)
       }
     }
     out = out s "\n"
   }
   if (in_c)
     print "TOKEN_UNREC " file ":" (base + cstart - 1) " a /* comment is never closed"
+  else if (in_s != "")
+    print "TOKEN_UNREC " file ":" (base + sstart - 1) " a string is never closed"
   return out
 }
 
@@ -785,19 +872,34 @@ BEGIN {
     }
     if (lname == "script" && has_src && tag_src == "../design/theme.js") asset["theme"] = 1
     # Raw-text elements: their content is text, not markup — not even
-    # comments. Skip past the matching close tag.
+    # comments. Skip past the matching close tag. A close tag is </lname
+    # followed by a boundary — whitespace, /, or > — the way a browser
+    # tokenizes it: </scriptx> does not close the element (the tag name keeps
+    # going), so the scan must not stop at it and read the rest of the script
+    # text, fake asset tags included, as markup.
     if (lname == "script" || lname == "textarea" || lname == "title") {
-      k = index(tolower(substr(html, j)), "</" lname)
+      rtlow = tolower(html)
+      k = 0
+      rtpos = 0
+      rtsb = j
+      while (rtsb <= n) {
+        k = index(substr(rtlow, rtsb), "</" lname)
+        if (k == 0) break
+        rtpos = rtsb + k - 1
+        rtbc = substr(rtlow, rtpos + 2 + length(lname), 1)
+        if (rtbc == "" || rtbc ~ /[[:space:]]/ || rtbc == "/" || rtbc == ">") break
+        rtsb = rtpos + 1
+      }
       if (k == 0) {
         print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " element is never closed"
         break
       }
-      gt = index(substr(html, j + k - 1), ">")
+      gt = index(substr(html, rtpos), ">")
       if (gt == 0) {
         print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " close tag is never finished"
         break
       }
-      i = j + k + gt - 1
+      i = rtpos + gt
       continue
     }
     # A <style> element's content is CSS: scan it, then skip past it.
