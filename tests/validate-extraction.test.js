@@ -358,6 +358,48 @@ t("fails when a fake asset tag in script text rides a </scriptx> prefix", () => 
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when an undefined token is referenced through a var() argument written with a CSS escape", () => {
+  const root = makeRepoCopy();
+  // \2d\2d decodes to -- in the browser, so var(\2d\2d ms-no-such-token)
+  // references an undefined token. The scan cannot extract an escaped
+  // argument, so it reports the reference instead of silently skipping it.
+  // (misospace/ui#53 review finding.)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: var(\\2d\\2d ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a custom-property name written with a CSS escape cannot be extracted/
+  );
+});
+
+t("fails when an undefined class follows a <!-- inside script text", () => {
+  const root = makeRepoCopy();
+  // "<!--" inside a <script> is script text to the browser, not a comment.
+  // A pre-pass that is not raw-text-aware reads it as a comment open and eats
+  // the markup up to the next "-->", the undefined span below included, and
+  // check 7 passes silently. The raw-text-aware pre-pass keeps the span, so
+  // the class is seen. (misospace/ui#53 review finding.)
+  const html = readPage(root);
+  const snippet =
+    '\n    <script>var t = "<!--";</script>\n' +
+    '    <span class="ms-no-such-class"></span>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//
+  );
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);

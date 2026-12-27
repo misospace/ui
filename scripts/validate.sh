@@ -419,18 +419,57 @@ function readfile(path,   line, s) {
 # between tags opens a comment. Without this, title="<!--" would eat the
 # markup that follows it up to the next "-->" and let an undefined class slip
 # through check 7.
-function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j, nl, cstart) {
+function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j, nl, cstart, raw, tagname, name_done, rtlow, rtsb, rtpos, rtbc, gt, seglen) {
   out = ""
   n = length(html)
   i = 1
   in_tag = 0
   in_q = ""
+  raw = ""
+  tagname = ""
+  name_done = 0
+  rtlow = tolower(html)
   while (i <= n) {
     c = substr(html, i, 1)
+    if (raw != "") {
+      # Inside a raw-text element (script/textarea/title) the content is text,
+      # not markup: a "<!--" here is content, not a comment open. Copy it as-is
+      # until a valid close tag, mirroring the main parser's boundary-aware
+      # close-tag search, so a "<!--" in script text cannot eat the markup that
+      # follows the element. The main parser reports an unclosed element.
+      rtsb = i
+      rtpos = 0
+      while (rtsb <= n) {
+        k = index(substr(rtlow, rtsb), "</" raw)
+        if (k == 0) break
+        rtpos = rtsb + k - 1
+        rtbc = substr(rtlow, rtpos + 2 + length(raw), 1)
+        if (rtbc == "" || rtbc ~ /[[:space:]]/ || rtbc == "/" || rtbc == ">") break
+        rtsb = rtpos + 1
+      }
+      if (rtpos == 0) {
+        out = out substr(html, i)
+        i = n + 1
+      } else {
+        gt = index(substr(html, rtpos), ">")
+        if (gt == 0) {
+          out = out substr(html, i)
+          i = n + 1
+        } else {
+          seglen = rtpos + gt - i
+          out = out substr(html, i, seglen)
+          i = i + seglen
+          raw = ""
+        }
+      }
+      continue
+    }
     if (in_tag) {
       # Inside a tag. A quoted attribute value runs to its matching quote
       # (HTML has no backslash escapes in attribute values), so a "<!--"
-      # inside it is just text. A ">" outside quotes ends the tag.
+      # inside it is just text. A ">" outside quotes ends the tag. The tag name
+      # is captured so a raw-text element (script/textarea/title) switches the
+      # pre-pass into raw-text mode at its start tag.
       if (in_q != "") {
         if (c == in_q) in_q = ""
         out = out c
@@ -443,6 +482,18 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
         in_tag = 0
         out = out c
         i++
+        if (tolower(tagname) == "script" || tolower(tagname) == "textarea" || tolower(tagname) == "title")
+          raw = tolower(tagname)
+      } else if (!name_done) {
+        if (c ~ /[A-Za-z0-9-]/) {
+          tagname = tagname c
+          out = out c
+          i++
+        } else {
+          name_done = 1
+          out = out c
+          i++
+        }
       } else {
         out = out c
         i++
@@ -465,6 +516,8 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
     } else if (c == "<" && (substr(html, i + 1, 1) ~ /[A-Za-z]/ || substr(html, i + 1, 1) == "!" || (substr(html, i + 1, 1) == "/" && substr(html, i + 2, 1) ~ /[A-Za-z]/))) {
       # A tag opens: <name, </name, or <!doctype / <!other.
       in_tag = 1
+      tagname = ""
+      name_done = 0
       out = out c
       i++
     } else {
@@ -701,6 +754,11 @@ function scan_css(text, file, base,   n, i, j, k, start, c, name, pos, vstart, p
     c = substr(text, j, 1)
     if (c == ")") {
       print "TOKEN_UNREC " file ":" (base + line_of(text, j) - 1) " var() carries no argument"
+      i = j + 1
+      continue
+    }
+    if (c == "\\") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, j) - 1) " a custom-property name written with a CSS escape cannot be extracted"
       i = j + 1
       continue
     }
