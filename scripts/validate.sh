@@ -366,8 +366,11 @@ ok "design CSS selectors and custom properties are namespaced"
 #    markup — HTML and CSS comments stripped first, tags may span lines and
 #    carry any attributes (quoted values are consumed whole), class lists are
 #    matched token by token, var() function names are decoded from CSS
-#    escapes and matched case-insensitively, and script/textarea/title
-#    content is text, not markup. The scan prints one verdict line per
+#    escapes and matched case-insensitively, raw-text element content (script,
+#    style, textarea, title, xmp, iframe, noembed, noframes, noscript,
+#    plaintext) is text and not markup — style content included, so its
+#    <!-- --> CDO/CDC tokens stay for the CSS scan — and template content is
+#    inert. The scan prints one verdict line per
 #    finding:
 #      TOKEN_MISSING <name> <file>:<line>   an --ms-* use with no definition
 #      TOKEN_UNREC <file>:<line> <detail>   a var() the scan cannot extract
@@ -379,9 +382,10 @@ ok "design CSS selectors and custom properties are namespaced"
 #    or style attribute carrying HTML character references — is reported, not
 #    skipped, so markup drift fails the gate instead of passing it silently.
 #    An asset counts only when a real <link rel="stylesheet" href> or
-#    <script src> carries the exact page-relative path of the shipped file;
-#    a value that merely contains the path, or a link that does not apply
-#    CSS, does not count. tests/validate-extraction.test.js is the regression
+#    <script src> outside any <template> carries the exact page-relative path
+#    of the shipped file; a value that merely contains the path, a link that
+#    does not apply CSS, or a tag inside inert template content does not
+#    count. tests/validate-extraction.test.js is the regression
 #    coverage for all three checks.
 if ! scan="$(awk -v tokens=design/tokens.css -v primitives=design/primitives.css -v theme=design/theme.js -v page=reference/index.html -f - <<'AWK'
 function line_of(text, pos,   c, k) {
@@ -411,6 +415,26 @@ function readfile(path,   line, s) {
   return s
 }
 
+# Position of the close tag of a raw-text element: "</" name followed by a
+# boundary — whitespace, "/", ">", or the end of the text — the way a browser
+# tokenizes it. "</scriptx" is not a close tag for <script>: the tag name keeps
+# going. Returns the position of the "<", or 0 when the text carries no close
+# tag for the element.
+function find_raw_close(text, from, name,   low, k, pos, sb, bc) {
+  low = tolower(text)
+  pos = 0
+  sb = from
+  while (sb <= length(text)) {
+    k = index(substr(low, sb), "</" name)
+    if (k == 0) break
+    pos = sb + k - 1
+    bc = substr(low, pos + 2 + length(name), 1)
+    if (bc == "" || bc ~ /[[:space:]]/ || bc == "/" || bc == ">") return pos
+    sb = pos + 1
+  }
+  return 0
+}
+
 # Strip HTML comments, keeping every newline inside them so reported line
 # numbers stay file-absolute. An unterminated comment swallows the rest of the
 # file; that is reported, not silently dropped. The pre-pass is tag-aware: it
@@ -418,8 +442,12 @@ function readfile(path,   line, s) {
 # "<!--" there is attribute text, not a comment open. Only a "<!--" in text
 # between tags opens a comment. Without this, title="<!--" would eat the
 # markup that follows it up to the next "-->" and let an undefined class slip
-# through check 7.
-function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j, nl, cstart, raw, tagname, name_done, rtlow, rtsb, rtpos, rtbc, gt, seglen) {
+# through check 7. It is raw-text-aware: the content of every element whose
+# content the HTML tokenizer treats as text (script, style, textarea, title,
+# xmp, iframe, noembed, noframes, noscript, plaintext) is copied as-is, so a
+# "<!--" in style content — a CDO token the CSS parser ignores, not a comment
+# — cannot eat the rules that follow it before check 6 scans them.
+function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j, nl, cstart, raw, tagname, name_done, rtpos, gt, seglen, tl) {
   out = ""
   n = length(html)
   i = 1
@@ -428,25 +456,22 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
   raw = ""
   tagname = ""
   name_done = 0
-  rtlow = tolower(html)
   while (i <= n) {
     c = substr(html, i, 1)
     if (raw != "") {
-      # Inside a raw-text element (script/textarea/title) the content is text,
-      # not markup: a "<!--" here is content, not a comment open. Copy it as-is
-      # until a valid close tag, mirroring the main parser's boundary-aware
-      # close-tag search, so a "<!--" in script text cannot eat the markup that
-      # follows the element. The main parser reports an unclosed element.
-      rtsb = i
-      rtpos = 0
-      while (rtsb <= n) {
-        k = index(substr(rtlow, rtsb), "</" raw)
-        if (k == 0) break
-        rtpos = rtsb + k - 1
-        rtbc = substr(rtlow, rtpos + 2 + length(raw), 1)
-        if (rtbc == "" || rtbc ~ /[[:space:]]/ || rtbc == "/" || rtbc == ">") break
-        rtsb = rtpos + 1
+      # Inside a raw-text element the content is text, not markup: a "<!--"
+      # here is content, not a comment open. Copy it as-is until a valid close
+      # tag, mirroring the main parser's boundary-aware close-tag search, so a
+      # "<!--" in script or style text cannot eat the markup that follows the
+      # element. The main parser reports an unclosed element.
+      if (raw == "plaintext") {
+        # <plaintext> has no close tag: the browser consumes the rest of the
+        # document as text. Copy it and stop.
+        out = out substr(html, i)
+        i = n + 1
+        continue
       }
+      rtpos = find_raw_close(html, i, raw)
       if (rtpos == 0) {
         out = out substr(html, i)
         i = n + 1
@@ -482,8 +507,12 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
         in_tag = 0
         out = out c
         i++
-        if (tolower(tagname) == "script" || tolower(tagname) == "textarea" || tolower(tagname) == "title")
-          raw = tolower(tagname)
+        # Every raw-text element: its content is text to the HTML tokenizer,
+        # never markup — not even a comment. <plaintext> joins the set but has
+        # no close tag; the raw branch above copies it to the end.
+        tl = tolower(tagname)
+        if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
+          raw = tl
       } else if (!name_done) {
         if (c ~ /[A-Za-z0-9-]/) {
           tagname = tagname c
@@ -826,7 +855,86 @@ BEGIN {
   html = strip_html_comments(readfile(page))
   n = length(html)
   i = 1
+  tpl_depth = 0
   while (i <= n) {
+    if (substr(html, i, 1) == "<" && substr(html, i + 1, 1) == "/" && substr(html, i + 2, 1) ~ /[A-Za-z]/) {
+      # An end tag. The scan acts only on </template>: it closes inert
+      # template content. The browser's end-tag name runs to the first
+      # whitespace, "/", or ">" — every other character, "<" included, is
+      # part of the name — so </template<script> is one end tag named
+      # "template<script", matched by no element and ignored; the scan must
+      # not read the tag inside it as markup. Consume the rest of the end
+      # tag the way the tokenizer consumes attributes: a quoted value opens
+      # only after "=" in attribute position, so a stray quote in a name or
+      # an unquoted value is just a character there and cannot swallow a
+      # later ">", and the tag ends at the first ">" outside any value.
+      # Only a name that is exactly "template" closes one. An end tag that
+      # never finishes runs to the end of the document with its value open:
+      # the browser never emits the tag and loads nothing after it, so the
+      # scan reports it and stops instead of degrading to text and counting
+      # the swallowed markup.
+      k = i + 2
+      ename = ""
+      while (k <= n) {
+        c2 = substr(html, k, 1)
+        if (c2 ~ /[[:space:]]/ || c2 == "/" || c2 == ">") break
+        ename = ename c2
+        k++
+      }
+      # Tokenizer states for the attributes after the end-tag name:
+      # 0 before an attribute name, 1 in a name, 2 after a name (the only
+      # place "=" opens a value), 3 before a value, 4 in a "..." value,
+      # 5 in a '...' value, 6 in an unquoted value. "=" in state 0 is a
+      # missing-attribute-name parse error that starts a name, so a quote
+      # met there is an ordinary name character and the tag closes at the
+      # first ">" — </div ="a> is one end tag, and the markup after it is
+      # real. A quote in state 1 or 6 is a name or value character too.
+      st = 0
+      closed = 0
+      while (k <= n) {
+        c2 = substr(html, k, 1)
+        if (st == 4) {
+          if (c2 == "\"") st = 2
+        } else if (st == 5) {
+          if (c2 == "'") st = 2
+        } else if (st == 6) {
+          if (c2 ~ /[[:space:]]/) st = 0
+          else if (c2 == ">") { closed = 1; k++; break }
+        } else if (st == 3) {
+          if (c2 ~ /[[:space:]]/) { }
+          else if (c2 == "\"") st = 4
+          else if (c2 == "'") st = 5
+          else if (c2 == ">") { closed = 1; k++; break }
+          else st = 6
+        } else if (st == 2) {
+          if (c2 ~ /[[:space:]]/) st = 0
+          else if (c2 == "/") st = 0
+          else if (c2 == "=") st = 3
+          else if (c2 == ">") { closed = 1; k++; break }
+          else st = 1
+        } else if (st == 1) {
+          if (c2 ~ /[[:space:]]/) st = 2
+          else if (c2 == "/") st = 0
+          else if (c2 == "=") st = 3
+          else if (c2 == ">") { closed = 1; k++; break }
+        } else {
+          if (c2 ~ /[[:space:]]/) { }
+          else if (c2 == "/") { }
+          else if (c2 == "=") st = 2
+          else if (c2 == ">") { closed = 1; k++; break }
+          else st = 1
+        }
+        k++
+      }
+      if (closed) {
+        if (tolower(ename) == "template" && tpl_depth > 0) tpl_depth--
+        i = k
+      } else {
+        print "PAGE_UNREC " page ":" line_of(html, i) " </" ename " end tag is never finished"
+        i = n + 1
+      }
+      continue
+    }
     if (substr(html, i, 1) != "<" || substr(html, i + 1, 1) !~ /[A-Za-z]/) { i++; continue }
     j = i + 1
     name = ""
@@ -860,6 +968,15 @@ BEGIN {
       break
     }
     lname = tolower(name)
+    if (lname == "template") {
+      # Template content is inert: the parser files it into a DocumentFragment
+      # and its link and script tags neither load nor run. Track the depth so
+      # check 8 does not count them. The content itself still scans for class
+      # and token uses — a clone would activate them, so a name used there
+      # must still be defined.
+      tpl_depth++
+      tplpos[tpl_depth] = i
+    }
     # Attributes first — a raw-text element's tag still carries them (the
     # <script src> that loads theme.js is one).
     count = parse_attrs(tag)
@@ -923,62 +1040,76 @@ BEGIN {
     # of the shipped asset — the page is reference/index.html, so the assets
     # sit one directory up. Any other spelling (a suffix, a query, another
     # case, a normalized detour) does not match this exact path and is not
-    # counted, so check 8 fails closed on it.
-    if (lname == "link" && has_href && rel_is_stylesheet(tag_rel)) {
-      if (tag_href == "../design/tokens.css") asset["tokens"] = 1
-      if (tag_href == "../design/primitives.css") asset["primitives"] = 1
+    # counted, so check 8 fails closed on it. Template content is inert: a
+    # link or script tag inside a <template> does not load, so it never
+    # counts toward check 8.
+    if (tpl_depth == 0) {
+      if (lname == "link" && has_href && rel_is_stylesheet(tag_rel)) {
+        if (tag_href == "../design/tokens.css") asset["tokens"] = 1
+        if (tag_href == "../design/primitives.css") asset["primitives"] = 1
+      }
+      if (lname == "script" && has_src && tag_src == "../design/theme.js") asset["theme"] = 1
     }
-    if (lname == "script" && has_src && tag_src == "../design/theme.js") asset["theme"] = 1
     # Raw-text elements: their content is text, not markup — not even
     # comments. Skip past the matching close tag. A close tag is </lname
     # followed by a boundary — whitespace, /, or > — the way a browser
     # tokenizes it: </scriptx> does not close the element (the tag name keeps
     # going), so the scan must not stop at it and read the rest of the script
-    # text, fake asset tags included, as markup.
-    if (lname == "script" || lname == "textarea" || lname == "title") {
-      rtlow = tolower(html)
-      k = 0
-      rtpos = 0
-      rtsb = j
-      while (rtsb <= n) {
-        k = index(substr(rtlow, rtsb), "</" lname)
-        if (k == 0) break
-        rtpos = rtsb + k - 1
-        rtbc = substr(rtlow, rtpos + 2 + length(lname), 1)
-        if (rtbc == "" || rtbc ~ /[[:space:]]/ || rtbc == "/" || rtbc == ">") break
-        rtsb = rtpos + 1
-      }
-      if (k == 0) {
+    # text, fake asset tags included, as markup. The set is every element
+    # whose content the HTML tokenizer treats as text: script, textarea,
+    # title, xmp, iframe, noembed, noframes, and noscript (raw text with
+    # scripting enabled, the stance this page and the evidence browser take).
+    if (lname == "script" || lname == "textarea" || lname == "title" ||
+        lname == "xmp" || lname == "iframe" || lname == "noembed" ||
+        lname == "noframes" || lname == "noscript") {
+      cpos = find_raw_close(html, j, lname)
+      if (cpos == 0) {
         print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " element is never closed"
         break
       }
-      gt = index(substr(html, rtpos), ">")
+      gt = index(substr(html, cpos), ">")
       if (gt == 0) {
         print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " close tag is never finished"
         break
       }
-      i = rtpos + gt
+      i = cpos + gt
       continue
     }
-    # A <style> element's content is CSS: scan it, then skip past it.
+    # <plaintext> has no close tag: the browser consumes the rest of the
+    # document as text. Nothing after it can be verified and nothing after
+    # it loads, so report it when anything follows and stop.
+    if (lname == "plaintext") {
+      if (substr(html, j) ~ /[^[:space:]]/)
+        print "PAGE_UNREC " page ":" line_of(html, i) " <plaintext> consumes the rest of the document as text the scan cannot verify"
+      i = n + 1
+      continue
+    }
+    # A <style> element's content is CSS: scan it, then skip past it. The
+    # content is raw text to the HTML tokenizer, so the pre-pass kept it
+    # whole: a <!-- or --> inside is a CDO/CDC token the CSS parser ignores
+    # at the top level, not an HTML comment, and the rules between them are
+    # real CSS the scan must see. The close tag is boundary-aware like every
+    # other raw-text element's.
     if (lname == "style") {
-      k = index(tolower(substr(html, j)), "</style>")
-      if (k == 0) {
+      cpos = find_raw_close(html, j, "style")
+      if (cpos == 0) {
         print "PAGE_UNREC " page ":" line_of(html, i) " <style element is never closed"
         break
       }
-      gt = index(substr(html, j + k - 1), ">")
+      gt = index(substr(html, cpos), ">")
       if (gt == 0) {
         print "PAGE_UNREC " page ":" line_of(html, i) " <style close tag is never finished"
         break
       }
       sbase = line_of(html, j)
-      scan_css(strip_css_comments(substr(html, j, k - 1), page, sbase), page, sbase)
-      i = j + k + gt - 1
+      scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase)
+      i = cpos + gt
       continue
     }
     i = j
   }
+  if (tpl_depth > 0)
+    print "PAGE_UNREC " page ":" line_of(html, tplpos[tpl_depth]) " <template element is never closed"
 
   # Verdicts. The missing families are sorted by name so the failure message
   # is deterministic; the rest follow in scan order.

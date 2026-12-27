@@ -400,6 +400,236 @@ t("fails when an undefined class follows a <!-- inside script text", () => {
   assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
 });
 
+t("fails when an undefined token hides between CDO and CDC inside a style element", () => {
+  const root = makeRepoCopy();
+  // <!-- and --> inside a <style> element are CDO/CDC tokens: the CSS parser
+  // ignores them at the top level and keeps the rules between them, so the
+  // undefined var() below is a real use. A pre-pass that reads them as an
+  // HTML comment eats the rule before check 6 scans it. (misospace/ui#53
+  // review finding.)
+  const html = readPage(root);
+  const snippet =
+    '\n    <style><!-- .demo-extraction { color: var(--ms-no-such-token) } --></style>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(reference\/index\.html:\d+\)/);
+});
+
+t("passes when CDO and CDC inside a style element wrap a defined token", () => {
+  const root = makeRepoCopy();
+  // The CDO/CDC fix must not raise a false verdict: a defined token between
+  // the delimiters is a real use that resolves, so the gate stays green.
+  const html = readPage(root);
+  const snippet =
+    '\n    <style><!-- .demo-extraction { color: var(--ms-primary) } --></style>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an asset tag sits inside a template", () => {
+  const root = makeRepoCopy();
+  // Template content is inert: the parser files it into a DocumentFragment
+  // and its link and script tags neither load nor run. Dropping the real
+  // load tags and placing equivalents inside a template must not satisfy
+  // check 8. (misospace/ui#53 review finding.)
+  const html = readPage(root);
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const tpl =
+    '\n    <template>\n' +
+    '      <link rel="stylesheet" href="../design/tokens.css">\n' +
+    '      <link rel="stylesheet" href="../design/primitives.css">\n' +
+    '      <script src="../design/theme.js"></script>\n' +
+    "    </template>\n";
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + tpl);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when asset tags sit inside a nested template", () => {
+  const root = makeRepoCopy();
+  // Depth tracking, not a single flag: a template nested in a template is
+  // still inert, so its asset tags must not count either.
+  const html = readPage(root);
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const tpl =
+    '\n    <template>\n      <template>\n' +
+    '        <link rel="stylesheet" href="../design/tokens.css">\n' +
+    "      </template>\n" +
+    "    </template>\n";
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + tpl);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a template element is never closed", () => {
+  const root = makeRepoCopy();
+  // An unclosed template leaves the rest of the document inert, and the
+  // scan cannot know where the author meant it to end: report it instead
+  // of guessing. The real asset tags live in <head>, before the template,
+  // so only the PAGE_UNREC branch fires.
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, "$1\n    <template>\n");
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /reference\/index\.html:\d+ <template element is never closed/);
+});
+
+t("fails when a theme.js script tag hides inside an unfinished end tag", () => {
+  const root = makeRepoCopy();
+  // </template<script src=...> is one end tag to the browser: the end-tag
+  // name runs past the "<" to the first whitespace, so it names no element
+  // and is ignored — the script never loads. A scanner that reads the tag
+  // inside it as markup counts the asset.
+  const html = readPage(root);
+  let mutated = html.replace(
+    /\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/,
+    ""
+  );
+  assert.notEqual(mutated, html, "theme.js script tag not found");
+  const snippet = '\n    </template<script src="../design/theme.js">\n';
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + snippet);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
+});
+
+t("fails when a stray quote in an end tag would swallow the markup after it", () => {
+  const root = makeRepoCopy();
+  // </div foo=bar"baz> is one end tag to the browser: inside an unquoted
+  // attribute value the " is just a character, and the tag ends at the
+  // first >. A finish scan that reads any " as opening a quoted value
+  // desyncs, swallows the span below, and check 7 passes silently.
+  const html = readPage(root);
+  const snippet =
+    '\n    </div foo=bar"baz> " <span class="ms-no-such-class"></span>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//
+  );
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("passes when a closed template carries inert markup and the real assets load", () => {
+  const root = makeRepoCopy();
+  // A well-formed, closed <template> must not disturb the gate: its
+  // content is inert, the real asset tags are outside it, and a defined
+  // class used inside it still resolves.
+  const html = readPage(root);
+  const snippet =
+    '\n    <template><span class="ms-badge"></span></template>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a stray </template> appears with no template open", () => {
+  const root = makeRepoCopy();
+  // An end tag for an element that was never open is ignored by the
+  // browser; the scan must not raise a verdict or mis-track depth.
+  const html = readPage(root);
+  const snippet = "\n    </template>\n";
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an end tag with a stray = before any attribute name swallows markup", () => {
+  const root = makeRepoCopy();
+  // </div ="a> is one end tag to the browser: "=" with no attribute name
+  // before it is a parse error that starts a name, so the " is a name
+  // character and the tag closes at the first >. A state machine that
+  // opens a quoted value on that = swallows the span below and check 7
+  // passes silently.
+  const html = readPage(root);
+  const snippet =
+    '\n    </div ="a> <span class="ms-no-such-class">x</span>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//
+  );
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when an unterminated end tag swallows the markup after it", () => {
+  const root = makeRepoCopy();
+  // A quoted attribute value that never closes runs to the end of the
+  // document: the browser never emits the end tag and loads nothing after
+  // it. The scan must report the unfinished end tag instead of degrading
+  // to text and counting the swallowed script tag as a real load.
+  const html = readPage(root);
+  let mutated = html.replace(
+    /\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/,
+    ""
+  );
+  assert.notEqual(mutated, html, "theme.js script tag not found");
+  mutated +=
+    '\n</template foo="unterminated\n<script src=../design/theme.js></script>\n';
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /end tag is never finished/);
+});
+
+t("fails when an asset tag sits inside raw-text element content", () => {
+  const root = makeRepoCopy();
+  // iframe/xmp/noscript content is text to the HTML tokenizer, not markup:
+  // a link tag inside it never loads. The same raw-text class the style fix
+  // belongs to must not let an inert tag satisfy check 8.
+  const html = readPage(root);
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const inert =
+    '\n    <xmp><link rel="stylesheet" href="../design/tokens.css"></xmp>\n' +
+    '    <noscript><link rel="stylesheet" href="../design/primitives.css"></noscript>\n' +
+    '    <iframe src="about:blank"><link rel="stylesheet" href="../design/tokens.css"></iframe>\n';
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + inert);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
