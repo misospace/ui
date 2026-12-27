@@ -423,9 +423,20 @@ function isort(arr, n,   i, j, key) {
   }
 }
 
-function readfile(path,   line, s) {
+# Read a whole file. rf_error is set to 1 when the file cannot be read —
+# getline returns -1 on an error (an unreadable file, a dangling symlink, a
+# directory), not 0 — so a caller that must not mistake "broken" for "empty"
+# can check it; a caller that ignores rf_error fails closed through the
+# verdicts anyway (an empty defined set or an empty page cannot pass).
+function readfile(path, line, s, rc) {
   s = ""
-  while ((getline line < path) > 0) s = s line "\n"
+  rf_error = 0
+  while (1) {
+    rc = getline line < path
+    if (rc <= 0) break
+    s = s line "\n"
+  }
+  if (rc < 0) rf_error = 1
   close(path)
   return s
 }
@@ -867,20 +878,29 @@ BEGIN {
 
   # Classify the discovered files. CSS content feeds the defined-class set
   # and the token scan; JS content feeds the token scan (its strings can
-  # carry CSS); anything else is reported as unreadable.
+  # carry CSS); anything else is reported without being read. A .css or .js
+  # file that cannot be read is reported too: reading it as empty would
+  # hide its var() uses without a verdict.
   ncss = 0
   for (fi = 1; fi <= nf; fi++) {
     f = dfiles[fi]
     if (f == "") continue
+    if (f !~ /\.css$/ && f !~ /\.js$/) {
+      print "DESIGN_UNREC " f " a design file the scan cannot read: only .css and .js files are scanned"
+      continue
+    }
+    content = readfile(f)
+    if (rf_error) {
+      print "DESIGN_UNREC " f " a design file the scan cannot read: the file could not be opened or read"
+      continue
+    }
     if (f ~ /\.css$/) {
       ncss++
       cssfile[ncss] = f
-      csscontent[ncss] = readfile(f)
-      rest = rest csscontent[ncss] "\n"
-    } else if (f ~ /\.js$/) {
-      scan_css(strip_css_comments(readfile(f), f, 1), f, 1)
+      csscontent[ncss] = content
+      rest = rest content "\n"
     } else {
-      print "DESIGN_UNREC " f " a design file the scan cannot read: only .css and .js files are scanned"
+      scan_css(strip_css_comments(content, f, 1), f, 1)
     }
   }
 

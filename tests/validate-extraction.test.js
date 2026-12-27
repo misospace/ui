@@ -706,6 +706,37 @@ t("fails when design/ carries a file the scan cannot read", () => {
   assert.match(output, /design\/notes\.md a design file the scan cannot read/);
 });
 
+t("fails when a design CSS file in a subdirectory references an undefined token", () => {
+  const root = makeRepoCopy();
+  // Discovery is recursive: a CSS file under a design/ subdirectory is
+  // enumerated and scanned like a top-level one.
+  fs.mkdirSync(path.join(root, "design/nested"));
+  fs.writeFileSync(
+    path.join(root, "design/nested/extra.css"),
+    ".ms-extraction-nested {\n  color: var(--ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/nested\/extra\.css:\d+\)/);
+});
+
+t("fails when a design file cannot be read", () => {
+  const root = makeRepoCopy();
+  // A dangling symlink is enumerated by discovery but cannot be read; its
+  // content could carry a var() use the scan never sees. Reading it as
+  // empty would pass the gate without a verdict, so the scan reports the
+  // file instead.
+  fs.symlinkSync(
+    "/nonexistent/misospace-ui-extraction-target.css",
+    path.join(root, "design/dangling.css")
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design\/ carries a file the scan cannot read:/);
+  assert.match(output, /design\/dangling\.css a design file the scan cannot read/);
+});
+
 t("fails when a var() name carries non-ASCII identifier characters", () => {
   const root = makeRepoCopy();
   // --ms-primaryé is a distinct token from --ms-primary: a browser reads the
