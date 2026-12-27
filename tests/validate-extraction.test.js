@@ -169,6 +169,128 @@ t("fails when an asset path appears only inside an HTML comment", () => {
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when an undefined token is used through a var() function name written with a CSS escape", () => {
+  const root = makeRepoCopy();
+  // v\61r( decodes to var( in the browser, so the undefined use is real; the
+  // scan decodes the function name instead of only matching the literal "var(".
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: v\\61r(--ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when an undefined token is used through an uppercase VAR()", () => {
+  const root = makeRepoCopy();
+  // CSS function names are ASCII case-insensitive (web-platform-tests
+  // variable-reference-20 is a match test), so VAR( is a var() call.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: VAR(--ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+});
+
+t("passes when an escaped or uppercase var() names a defined token", () => {
+  const root = makeRepoCopy();
+  // The decoder must not raise a false verdict on legitimate escaped or
+  // uppercase spellings of a defined token.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: v\\61r(--ms-primary);\n}\n" +
+      ".ms-extraction-test-upper {\n  color: VAR(--ms-primary);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails explicitly when a class attribute carries an ampersand", () => {
+  const root = makeRepoCopy();
+  // &#109;s-no-such-class is ms-no-such-class to the browser, but the scan
+  // reads the raw value and does not decode character references, so it
+  // reports the ampersand instead of silently passing it.
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    "$1\n    <span class='&#109;s-no-such-class'></span>"
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(
+    output,
+    /reference\/index\.html:\d+ a class attribute value carries an ampersand the scan cannot interpret/
+  );
+});
+
+t("fails explicitly when a style attribute carries an ampersand", () => {
+  const root = makeRepoCopy();
+  // v&#97;r( is var( to the browser after HTML decoding; the scan reports the
+  // ampersand instead of guessing which CSS the browser parses.
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <span style="color: v&#97;r(--ms-primary)"></span>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(
+    output,
+    /reference\/index\.html:\d+ a style attribute value carries an ampersand the scan cannot interpret/
+  );
+});
+
+t("does not read var( inside a dimension token like 9var() as a var() call", () => {
+  const root = makeRepoCopy();
+  // 9var is a dimension token (number + ident unit), not a var() function
+  // call (CSS Syntax 3 4.3.3), so the undefined name is not a real use and
+  // the gate must not raise a false TOKEN_MISSING. This pins the identifier
+  // boundary check: a digit cannot start an identifier, so the scan does not
+  // land on the var( inside 9var(.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: 9var(--ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an asset href contains the path but does not resolve to the asset", () => {
+  const root = makeRepoCopy();
+  // ../design/tokens.css.missing carries the expected path as a substring but
+  // is not the shipped stylesheet, so it must not count as loading it.
+  mutate(root, PAGE, 'href="../design/tokens.css"', 'href="../design/tokens.css.missing"');
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a stylesheet link does not carry rel=stylesheet", () => {
+  const root = makeRepoCopy();
+  // A <link> without rel="stylesheet" does not apply the CSS, so the href
+  // alone must not count as loading the asset.
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/primitives.css" />',
+    '<link href="../design/primitives.css" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/primitives\.css/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);

@@ -341,17 +341,23 @@ ok "design CSS selectors and custom properties are namespaced"
 #    shipped CSS and the reference page are read the way a browser reads
 #    markup — HTML and CSS comments stripped first, tags may span lines and
 #    carry any attributes (quoted values are consumed whole), class lists are
-#    matched token by token, and script/textarea/title content is text, not
-#    markup. The scan prints one verdict line per finding:
+#    matched token by token, var() function names are decoded from CSS
+#    escapes and matched case-insensitively, and script/textarea/title
+#    content is text, not markup. The scan prints one verdict line per
+#    finding:
 #      TOKEN_MISSING <name> <file>:<line>   an --ms-* use with no definition
 #      TOKEN_UNREC <file>:<line> <detail>   a var() the scan cannot extract
 #      CLASS_MISSING <name> <file>:<line>  an ms-* use with no definition
 #      PAGE_UNREC <file>:<line> <detail>    markup the scan cannot read
 #      ASSET <tokens|primitives|theme>      the page loads that asset
 #    Markup the scan cannot extract — a var() split across lines, an escaped
-#    or empty token name, an element or comment that is never closed — is
-#    reported, not skipped, so markup drift fails the gate instead of passing
-#    it silently. tests/validate-extraction.test.js is the regression
+#    or empty token name, an element or comment that is never closed, a class
+#    or style attribute carrying HTML character references — is reported, not
+#    skipped, so markup drift fails the gate instead of passing it silently.
+#    An asset counts only when a real <link rel="stylesheet" href> or
+#    <script src> carries the exact page-relative path of the shipped file;
+#    a value that merely contains the path, or a link that does not apply
+#    CSS, does not count. tests/validate-extraction.test.js is the regression
 #    coverage for all three checks.
 if ! scan="$(awk -v tokens=design/tokens.css -v primitives=design/primitives.css -v theme=design/theme.js -v page=reference/index.html -f - <<'AWK'
 function line_of(text, pos,   c, k) {
@@ -500,22 +506,109 @@ function parse_attrs(tag,   i, L, c, name, val, q, start, vpos, count) {
   return count
 }
 
+# Decode the CSS identifier that starts at position i of text, the way a
+# browser tokenizes it: identifier characters pass through (a byte at or
+# above 0x80 can be part of a multi-byte UTF-8 name), and a backslash escape
+# decodes to its code point — up to six hex digits plus an optional
+# terminating whitespace, or the escaped character itself (CSS Syntax 3
+# 4.3.7). A backslash followed by a newline is not a valid escape (4.3.8) and
+# a backslash at the end of the text decodes to nothing usable; both end the
+# identifier where they sit. IDENT_NAME receives the decoded identifier and
+# IDENT_END the position just past its last source character. A decoded code
+# point outside ASCII printable range becomes a "\1" marker: it can never
+# spell "var", and mawk's sprintf("%c") wraps code points above 255.
+function decode_ident(text, i, n,   e, c, hex, val, kk) {
+  IDENT_NAME = ""
+  e = i
+  while (e <= n) {
+    c = substr(text, e, 1)
+    if (c == "\\") {
+      e++
+      if (e > n) {
+        IDENT_END = n + 1
+        return
+      }
+      if (substr(text, e, 1) == "\n") {
+        IDENT_END = e
+        return
+      }
+      hex = ""
+      while (e <= n && length(hex) < 6 && substr(text, e, 1) ~ /[0-9a-fA-F]/) {
+        hex = hex substr(text, e, 1)
+        e++
+      }
+      if (hex != "") {
+        val = 0
+        for (kk = 1; kk <= length(hex); kk++)
+          val = val * 16 + index("0123456789abcdef", tolower(substr(text, e - length(hex) + kk - 1, 1))) - 1
+        if (e <= n && substr(text, e, 1) ~ /[[:space:]]/) e++
+        if (val > 31 && val < 127)
+          IDENT_NAME = IDENT_NAME sprintf("%c", val)
+        else
+          IDENT_NAME = IDENT_NAME "\1"
+      } else {
+        c = substr(text, e, 1)
+        IDENT_NAME = IDENT_NAME c
+        e++
+      }
+      continue
+    }
+    if (c ~ /[A-Za-z0-9_-]/ || c ~ /[^\000-\177]/) {
+      IDENT_NAME = IDENT_NAME c
+      e++
+      continue
+    }
+    break
+  }
+  IDENT_END = e
+}
+
+# True when a rel attribute value carries the "stylesheet" keyword: rel is a
+# whitespace-separated keyword set, matched ASCII case-insensitively (HTML
+# spec). An empty or keyword-less value is not a stylesheet.
+function rel_is_stylesheet(rel,   nr, r, t) {
+  nr = split(tolower(rel), r, /[[:space:]]+/)
+  for (t = 1; t <= nr; t++)
+    if (r[t] == "stylesheet") return 1
+  return 0
+}
+
 # Scan css text for var() references. Every --ms-* name is recorded as a use;
-# useloc[] keeps the first site as "<file>:<line>". A var() the scan cannot
-# extract a name from — one that runs to the end of the text, or whose name is
-# empty or written with a CSS escape — is reported as TOKEN_UNREC instead of
-# being skipped. `base` is the file line of text's first character, so the
-# reported line stays file-absolute for excerpts (style blocks, style
-# attributes).
-function scan_css(text, file, base,   n, i, j, k, start, c, name, pos) {
+# useloc[] keeps the first site as "<file>:<line>". The function name is read
+# the way a browser reads it: an identifier decoded from CSS escapes, matched
+# ASCII case-insensitively against "var" (a browser calls var() for VAR( and
+# v\61r( alike — web-platform-tests variable-reference-20 is a match test),
+# followed by a literal "("). A var() the scan cannot extract a name from —
+# one that runs to the end of the text, or whose name is empty or written with
+# a CSS escape — is reported as TOKEN_UNREC instead of being skipped. `base`
+# is the file line of text's first character, so the reported line stays
+# file-absolute for excerpts (style blocks, style attributes).
+function scan_css(text, file, base,   n, i, j, k, start, c, name, pos, vstart, p) {
   n = length(text)
   i = 1
   while (i <= n) {
-    if (substr(text, i, 4) != "var(") { i++; continue }
-    j = i + 4
+    c = substr(text, i, 1)
+    # Only an identifier start can begin a spelling of var( — a digit, a
+    # parenthesis, or any other character cannot, and a browser never reads
+    # var() there.
+    if (c !~ /[A-Za-z_\\-]/ && c !~ /[^\000-\177]/) { i++; continue }
+    # An identifier cannot start mid-identifier: the previous character must
+    # not continue one or an escape. Without this, the "var(" inside "myvar("
+    # or "9var(" would read as a call.
+    if (i > 1) {
+      p = substr(text, i - 1, 1)
+      if (p ~ /[A-Za-z0-9_-]/ || p == "\\" || p ~ /[^\000-\177]/) { i++; continue }
+    }
+    decode_ident(text, i, n)
+    vstart = i
+    if (tolower(IDENT_NAME) != "var" || IDENT_END > n || substr(text, IDENT_END, 1) != "(") {
+      i = IDENT_END
+      continue
+    }
+    j = IDENT_END + 1
     while (j <= n && substr(text, j, 1) ~ /[[:space:]]/) j++
     if (j > n) {
-      print "TOKEN_UNREC " file ":" (base + line_of(text, i) - 1) " var( runs to the end of the text with no argument"
+      print "TOKEN_UNREC " file ":" (base + line_of(text, vstart) - 1) " var( runs to the end of the text with no argument"
       break
     }
     c = substr(text, j, 1)
@@ -625,9 +718,32 @@ BEGIN {
     # Attributes first — a raw-text element's tag still carries them (the
     # <script src> that loads theme.js is one).
     count = parse_attrs(tag)
+    # Per-tag asset state. A <link> loads a stylesheet only when its rel
+    # says stylesheet and its href is exactly the shipped asset's path; a
+    # <script> loads theme.js only when its src is exactly that path. A
+    # value that merely contains the path does not resolve to the asset
+    # ("../design/tokens.css.missing"), and a link whose rel is not
+    # stylesheet does not apply the CSS — neither counts, so check 8 fails
+    # closed. When an attribute repeats, the browser keeps the first
+    # occurrence, so the first one wins.
+    tag_rel = ""
+    tag_rel_seen = 0
+    tag_href = ""
+    tag_src = ""
+    has_href = 0
+    has_src = 0
     for (k = 1; k <= count; k++) {
       an = tolower(ATTR_NAME[k])
       if (an == "class") {
+        # The browser HTML-decodes attribute values; the scan reads them
+        # raw, and an ampersand can begin a character reference that hides
+        # or invents an ms-* name (&#109;s-x is ms-x to the browser). The
+        # scan does not decode character references, so it reports any
+        # ampersand instead of guessing which classes the browser sees.
+        if (index(ATTR_VAL[k], "&") > 0) {
+          print "PAGE_UNREC " page ":" line_of(html, tagbase + ATTR_VPOS[k] - 1) " a class attribute value carries an ampersand the scan cannot interpret"
+          continue
+        }
         # Token by token: a substring like not-ms-x is not the ms-x class.
         ncls = split(ATTR_VAL[k], classes, /[[:space:]]+/)
         for (m = 1; m <= ncls; m++) {
@@ -637,16 +753,37 @@ BEGIN {
           }
         }
       } else if (an == "style") {
-        # An inline style attribute is CSS; its var() uses count.
+        # An inline style attribute is CSS, but its value is HTML-decoded
+        # first: an ampersand can begin a character reference that changes
+        # the CSS the browser parses (v&#97;r( is var( to the browser). The
+        # scan does not decode character references, so it reports any
+        # ampersand instead of guessing which CSS the browser sees.
+        if (index(ATTR_VAL[k], "&") > 0) {
+          print "PAGE_UNREC " page ":" line_of(html, tagbase + ATTR_VPOS[k] - 1) " a style attribute value carries an ampersand the scan cannot interpret"
+          continue
+        }
+        # The var() uses count.
         sbase = (ATTR_VPOS[k] > 0) ? line_of(html, tagbase + ATTR_VPOS[k] - 1) : line_of(html, i)
         scan_css(strip_css_comments(ATTR_VAL[k], page, sbase), page, sbase)
+      } else if (lname == "link" && an == "rel") {
+        if (!tag_rel_seen) { tag_rel = ATTR_VAL[k]; tag_rel_seen = 1 }
       } else if (lname == "link" && an == "href") {
-        if (index(ATTR_VAL[k], "design/tokens.css") > 0) asset["tokens"] = 1
-        if (index(ATTR_VAL[k], "design/primitives.css") > 0) asset["primitives"] = 1
+        if (!has_href) { tag_href = ATTR_VAL[k]; has_href = 1 }
       } else if (lname == "script" && an == "src") {
-        if (index(ATTR_VAL[k], "design/theme.js") > 0) asset["theme"] = 1
+        if (!has_src) { tag_src = ATTR_VAL[k]; has_src = 1 }
       }
     }
+    # The asset verdicts, after the attribute loop: rel and href must agree
+    # within one tag. The href or src must be exactly the page-relative path
+    # of the shipped asset — the page is reference/index.html, so the assets
+    # sit one directory up. Any other spelling (a suffix, a query, another
+    # case, a normalized detour) does not match this exact path and is not
+    # counted, so check 8 fails closed on it.
+    if (lname == "link" && has_href && rel_is_stylesheet(tag_rel)) {
+      if (tag_href == "../design/tokens.css") asset["tokens"] = 1
+      if (tag_href == "../design/primitives.css") asset["primitives"] = 1
+    }
+    if (lname == "script" && has_src && tag_src == "../design/theme.js") asset["theme"] = 1
     # Raw-text elements: their content is text, not markup — not even
     # comments. Skip past the matching close tag.
     if (lname == "script" || lname == "textarea" || lname == "title") {
@@ -734,9 +871,12 @@ $(grep '^PAGE_UNREC ' <<<"$scan" | sed 's/^PAGE_UNREC //')"
 fi
 ok "all ms-* classes used in the reference page are defined"
 
-# 8. The reference page loads the shipped assets: each one must appear in a
-#    real <link href> or <script src> attribute. A path that only occurs in
-#    text — an HTML comment, prose, a script string — no longer counts.
+# 8. The reference page loads the shipped assets: each one must be carried by
+#    a real <link rel="stylesheet" href> or <script src> attribute whose value
+#    is exactly the page-relative path of the shipped file. A path that only
+#    occurs in text — an HTML comment, prose, a script string — does not count,
+#    and neither does a value that merely contains the path ("...css.missing")
+#    or a link that does not apply CSS (no rel="stylesheet").
 for pair in tokens:design/tokens.css primitives:design/primitives.css theme:design/theme.js; do
   grep -q "^ASSET ${pair%%:*}$" <<<"$scan" ||
     fail "reference page does not load ${pair#*:}"
