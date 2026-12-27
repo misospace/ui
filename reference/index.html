@@ -275,6 +275,9 @@
           <a href="#tokens" class="ms-shell-nav-link">Tokens</a>
           <a href="#typography" class="ms-shell-nav-link">Typography</a>
         </nav>
+        <!-- Version label: validate.sh fails the build when any ms-shell-meta
+             label does not read v<version.txt>, so a release bump must update
+             both copies on this page: the header bar and the mobile nav. -->
         <span class="ms-shell-meta demo-collapse-meta">v0.1.0</span>
         <span class="ms-shell-actions">
           <!-- No sign-out control: this page ships no authentication, and the
@@ -360,6 +363,8 @@
         <a href="#tables" class="ms-shell-nav-link">Tables</a>
         <a href="#tokens" class="ms-shell-nav-link">Tokens</a>
         <a href="#typography" class="ms-shell-nav-link">Typography</a>
+        <!-- Mobile copy of the version label; validate.sh ties it to
+             version.txt like the header one. -->
         <span class="ms-shell-meta">v0.1.0</span>
       </nav>
     </header>

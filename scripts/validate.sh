@@ -361,12 +361,42 @@ grep -q 'design/primitives.css' reference/index.html || fail "reference page doe
 grep -q 'design/theme.js' reference/index.html || fail "reference page does not load theme.js"
 ok "reference page loads the shipped assets"
 
-# 9. License is AGPL-3.0.
+# 9. The reference page's shell version labels match version.txt. The
+#    ms-shell-meta spans in the page header (desktop bar and collapsed mobile
+#    nav) carry the current version by hand; a release bumps version.txt and
+#    these labels must follow. Every ms-shell-meta label must read v<version>
+#    exactly, and the page must carry at least one — a missing or blanked-out
+#    label is a failure, not a pass. The awk pass counts every extracted line
+#    itself, because command substitution strips an empty label out of a
+#    shell-side mismatch list. tests/validate-shell-version.test.js is the
+#    regression coverage for this check.
+expected_label="v$(tr -d '[:space:]' < version.txt)"
+label_verdict="$(grep -oE '<span class="[^"]*ms-shell-meta[^"]*">[^<]*</span>' reference/index.html |
+  sed -E 's#^<span class="[^"]*">##; s#</span>$##' |
+  awk -v expected="$expected_label" '
+    { n++; if ($0 != expected) bad = bad " \"" $0 "\"" }
+    END {
+      if (n == 0) print "NO_LABELS"
+      else if (bad != "") print "MISMATCH" bad
+      else print "OK"
+    }
+  ' || true)"
+case "$label_verdict" in
+  OK) ok "reference page shell version labels match version.txt" ;;
+  NO_LABELS) fail "reference/index.html has no ms-shell-meta version label" ;;
+  MISMATCH*)
+    fail "reference page shell version label(s) do not match version.txt (expected $expected_label):
+${label_verdict#MISMATCH }"
+    ;;
+  *) fail "shell version label check produced an unexpected result: $label_verdict" ;;
+esac
+
+# 10. License is AGPL-3.0.
 head -1 LICENSE | grep -q 'GNU AFFERO GENERAL PUBLIC LICENSE' ||
   fail "LICENSE is not the AGPL text"
 ok "LICENSE is AGPL-3.0"
 
-# 10. theme.js syntax (node is preinstalled on CI runners; optional locally).
+# 11. theme.js syntax (node is preinstalled on CI runners; optional locally).
 if command -v node > /dev/null 2>&1; then
   node --check design/theme.js || fail "design/theme.js has a syntax error"
   ok "theme.js syntax"
@@ -374,8 +404,8 @@ else
   echo "warn: node not found; skipping theme.js syntax check"
 fi
 
-# 11. Regression tests (node:test, zero dependencies; same node availability
-#     rule as check 10. CI runs these as a hard gate either way.)
+# 12. Regression tests (node:test, zero dependencies; same node availability
+#     rule as check 11. CI runs these as a hard gate either way.)
 if command -v node > /dev/null 2>&1; then
   node --test tests/*.test.js || fail "regression tests failed"
   ok "regression tests"

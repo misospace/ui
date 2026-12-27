@@ -12,7 +12,7 @@
 // CI gate rather than a reimplementation of the check.
 //
 // Hermetic: no network, no dependencies beyond node:test. The copy's
-// validate.sh runs the test suite itself (check 11); MS_UI_NAMESPACING_FIXTURE
+// validate.sh runs the test suite itself (check 12); MS_UI_NAMESPACING_FIXTURE
 // tells the copy's namespacing tests to stand down so they do not spawn
 // validate.sh again.
 
