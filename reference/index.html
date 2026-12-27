@@ -739,6 +739,19 @@
             setMenu(false);
           }
         });
+        // Escape closes the open panel and returns focus to the trigger, the
+        // way a disclosure widget should, wherever focus sits on the page.
+        // The aria-expanded check makes the handler a no-op while the panel
+        // is closed, so the page's default key handling stays untouched.
+        document.addEventListener("keydown", function (event) {
+          if (
+            event.key === "Escape" &&
+            menuButton.getAttribute("aria-expanded") === "true"
+          ) {
+            setMenu(false);
+            menuButton.focus();
+          }
+        });
         // Crossing into the wide layout force-hides the panel; close it so
         // aria-expanded never stays "true" on a hidden menu. Feature-checked
         // listener registration, the same pattern design/theme.js uses.
