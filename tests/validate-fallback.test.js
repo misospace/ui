@@ -8,7 +8,7 @@
 // the repository, so the tests exercise the actual CI gate.
 //
 // Hermetic: no network, no dependencies beyond node:test. The copy's
-// validate.sh runs the test suite itself (check 11); MS_UI_NAMESPACING_FIXTURE
+// validate.sh runs the test suite itself (check 12); MS_UI_NAMESPACING_FIXTURE
 // tells the copy's namespacing and fallback tests to stand down so they do not
 // spawn validate.sh again.
 
@@ -52,7 +52,7 @@ function pathWithout(excluded) {
   }
   // The suite may be launched by an absolute node path that is not on PATH, so
   // `command -v node` inside the copy could fail and the checks 2-3 node
-  // fallback (and checks 10-11) would never run. Link the running binary under
+  // fallback (and checks 11-12) would never run. Link the running binary under
   // its canonical name when PATH lacks it, so the fallback is always exercised.
   if (!fs.existsSync(path.join(binDir, "node"))) {
     try {
