@@ -1,10 +1,17 @@
 "use strict";
 
 // Shared helpers for the regression tests: CSS block extraction, token
-// parsing, and WCAG color math. Each test file used to carry its own copy
-// of these; they live here so there is one definition to read and fix.
+// parsing, WCAG color math, and the validate.sh fixture harness. Each test
+// file used to carry its own copy of these; they live here so there is one
+// definition to read and fix.
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const REPO_ROOT = path.join(__dirname, "..");
 
 // The rule or at-rule block whose opening line is `${needle} {`, extracted
 // up to (not including) its closing brace. The scan counts braces instead of
@@ -86,4 +93,43 @@ function contrastRatio(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-module.exports = { cssBlock, propsOf, hslToRgb, luminance, contrastRatio };
+// Copy the repository (minus .git) into a fresh temp dir; return its root.
+// `prefix` names the temp dir so concurrent fixture runs stay distinguishable.
+function makeRepoCopy(prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  fs.cpSync(REPO_ROOT, root, {
+    recursive: true,
+    filter: (src) => path.basename(src) !== ".git",
+  });
+  return root;
+}
+
+// Run the copy's validate.sh; return {status, output} with stdout+stderr.
+// MS_UI_NAMESPACING_FIXTURE tells the copy's namespacing and fallback tests
+// to stand down so they do not spawn validate.sh again. `extraEnv` merges
+// over the spawned environment (e.g. a restricted PATH).
+function runValidate(root, extraEnv) {
+  const result = spawnSync("bash", ["scripts/validate.sh"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      MS_UI_NAMESPACING_FIXTURE: "1",
+      ...(extraEnv || {}),
+    },
+  });
+  return {
+    status: result.status,
+    output: (result.stdout || "") + (result.stderr || ""),
+  };
+}
+
+module.exports = {
+  cssBlock,
+  propsOf,
+  hslToRgb,
+  luminance,
+  contrastRatio,
+  makeRepoCopy,
+  runValidate,
+};

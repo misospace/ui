@@ -17,24 +17,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
-
-const REPO = path.join(__dirname, "..");
+const { makeRepoCopy, runValidate } = require("./helpers");
 
 // True inside a fixture copy: its validate.sh is running this suite, and
 // spawning validate.sh from here would recurse. The real suite never sets it.
 const IN_FIXTURE = Boolean(process.env.MS_UI_NAMESPACING_FIXTURE);
 const t = IN_FIXTURE ? test.skip : test;
-
-// Copy the repository (minus .git) into a fresh temp dir; return its root.
-function makeRepoCopy() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ms-validate-fallback-"));
-  fs.cpSync(REPO, root, {
-    recursive: true,
-    filter: (src) => path.basename(src) !== ".git",
-  });
-  return root;
-}
 
 // A PATH holding every entry of the current PATH except `excluded`, so
 // `command -v <excluded>` fails while every other tool validate.sh needs
@@ -77,40 +65,27 @@ function pathWithout(excluded) {
   return binDir;
 }
 
-// Run the copy's validate.sh with the restricted PATH; return
-// {status, output} with stdout+stderr.
-function runValidate(root) {
-  const result = spawnSync("bash", ["scripts/validate.sh"], {
-    cwd: root,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      MS_UI_NAMESPACING_FIXTURE: "1",
-      PATH: pathWithout("python3"),
-    },
-  });
-  return {
-    status: result.status,
-    output: (result.stdout || "") + (result.stderr || ""),
-  };
+// Run the copy's validate.sh with the restricted PATH.
+function runValidateRestricted(root) {
+  return runValidate(root, { PATH: pathWithout("python3") });
 }
 
 t("runs the JSON parse check without python3", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-validate-fallback-");
   fs.writeFileSync(path.join(root, "renovate.json"), "{ not valid json");
-  const { status, output } = runValidate(root);
+  const { status, output } = runValidateRestricted(root);
   assert.equal(status, 1, output);
   assert.match(output, /FAIL: renovate\.json is not valid JSON/);
   assert.doesNotMatch(output, /skipping JSON parse check/);
 });
 
 t("runs the version/manifest check without python3", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-validate-fallback-");
   const file = path.join(root, ".release-please-manifest.json");
   const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
   manifest["."] = "99.99.99";
   fs.writeFileSync(file, JSON.stringify(manifest));
-  const { status, output } = runValidate(root);
+  const { status, output } = runValidateRestricted(root);
   assert.equal(status, 1, output);
   assert.match(
     output,
@@ -120,8 +95,8 @@ t("runs the version/manifest check without python3", () => {
 });
 
 t("passes a clean repo without python3, with both checks running", () => {
-  const root = makeRepoCopy();
-  const { status, output } = runValidate(root);
+  const root = makeRepoCopy("ms-validate-fallback-");
+  const { status, output } = runValidateRestricted(root);
   assert.equal(status, 0, output);
   assert.match(output, /ok: JSON files parse/);
   assert.match(output, /ok: version\.txt matches release-please manifest/);
