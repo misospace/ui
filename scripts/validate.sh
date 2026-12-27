@@ -426,8 +426,10 @@ function isort(arr, n,   i, j, key) {
 # Read a whole file. rf_error is set to 1 when the file cannot be read —
 # getline returns -1 on an error (an unreadable file, a dangling symlink, a
 # directory), not 0 — so a caller that must not mistake "broken" for "empty"
-# can check it; a caller that ignores rf_error fails closed through the
-# verdicts anyway (an empty defined set or an empty page cannot pass).
+# can check it. A caller that ignores rf_error still fails closed:
+# design/tokens.css is read again by the classification loop, which reports
+# an unreadable design file as DESIGN_UNREC before the checks run, and an
+# unreadable reference page leaves check 8 with no asset verdicts to count.
 function readfile(path, line, s, rc) {
   s = ""
   rf_error = 0
