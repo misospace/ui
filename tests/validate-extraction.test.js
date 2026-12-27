@@ -630,6 +630,136 @@ t("fails when an asset tag sits inside raw-text element content", () => {
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when a new design CSS file references an undefined token", () => {
+  const root = makeRepoCopy();
+  // Discovery, not a fixed list: a CSS file that is not one of the two named
+  // assets is scanned too, so its var() uses must close. A scan that reads a
+  // hard-coded set leaves the file unscanned and the gate passes silently.
+  // (misospace/ui#53 review finding.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: var(\n    --ms-no-such-token\n  );\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.css:\d+\)/);
+});
+
+t("passes when a new design CSS file uses only defined tokens", () => {
+  const root = makeRepoCopy();
+  // The discovery scan must not raise a false verdict: a new CSS file that
+  // uses a defined token keeps the gate green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: var(--ms-primary);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a new design CSS file defines a class the page uses", () => {
+  const root = makeRepoCopy();
+  // The defined-class set comes from every discovered CSS file, so a class
+  // defined only in a new design CSS file resolves when the page uses it.
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: #0f172a;\n}\n"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <span class="ms-extraction-extra"></span>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a new design JS file references an undefined token", () => {
+  const root = makeRepoCopy();
+  // The theme script is scanned because its strings can carry CSS; a new JS
+  // file under design/ is scanned the same way, by discovery.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'window.msExtraction = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when design/ carries a file the scan cannot read", () => {
+  const root = makeRepoCopy();
+  // Fail closed on a design file type the scan cannot read: an SVG or HTML
+  // file under design/ could carry a var() use in a style attribute that
+  // this scan never sees, so the gate fails on the file instead.
+  fs.writeFileSync(
+    path.join(root, "design/notes.md"),
+    "# Extraction notes\n\nNo tokens here.\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design\/ carries a file the scan cannot read:/);
+  assert.match(output, /design\/notes\.md a design file the scan cannot read/);
+});
+
+t("fails when a var() name carries non-ASCII identifier characters", () => {
+  const root = makeRepoCopy();
+  // --ms-primaryé is a distinct token from --ms-primary: a browser reads the
+  // non-ASCII byte as part of the identifier, so the undefined use is real.
+  // A scan that stops at the first non-ASCII byte records the defined
+  // --ms-primary and passes the use silently. (misospace/ui#53 review
+  // finding.)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: var(--ms-primaryé);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-primaryé \(design\/primitives\.css:\d+\)/);
+});
+
+t("passes when a non-ASCII token is defined and used", () => {
+  const root = makeRepoCopy();
+  // The full-identifier read must not raise a false verdict: a token whose
+  // name carries a non-ASCII character, defined in tokens.css and used in
+  // the design CSS, resolves and the gate stays green.
+  fs.appendFileSync(
+    path.join(root, "design/tokens.css"),
+    "\n:root {\n  --ms-extraction-primaryé: #0f172a;\n}\n"
+  );
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: var(--ms-extraction-primaryé);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a non-ASCII ms-* class is defined and used", () => {
+  const root = makeRepoCopy();
+  // The defined-class read carries non-ASCII bytes too, the same identifier
+  // characters the token read uses: a class defined in the design CSS and
+  // used on the page resolves, and the gate stays green.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-primaryé {\n  color: #0f172a;\n}\n"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <span class="ms-extraction-primaryé"></span>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);

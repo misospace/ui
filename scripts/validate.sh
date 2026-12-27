@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # CI-equivalent checks for misospace/ui. Mirrors .github/workflows/ci.yaml.
-# Dependency-free: bash + grep/sed/awk; the JSON/version checks run
+# Dependency-free: bash + grep/sed/awk/find; the JSON/version checks run
 # on python3 (stdlib only) or node, whichever is present — both are
 # preinstalled on CI runners. Locally, they warn + skip only when neither is.
 #
@@ -362,8 +362,9 @@ fi
 ok "design CSS selectors and custom properties are namespaced"
 
 # 6-8. Token closure, class closure, and asset wiring share one scan: the
-#    shipped CSS and the reference page are read the way a browser reads
-#    markup — HTML and CSS comments stripped first, tags may span lines and
+#    shipped design files — discovered under design/ instead of hard-coded —
+#    and the reference page are read the way a browser reads markup. HTML and
+#    CSS comments are stripped first, tags may span lines and
 #    carry any attributes (quoted values are consumed whole), class lists are
 #    matched token by token, var() function names are decoded from CSS
 #    escapes and matched case-insensitively, raw-text element content (script,
@@ -376,18 +377,32 @@ ok "design CSS selectors and custom properties are namespaced"
 #      TOKEN_UNREC <file>:<line> <detail>   a var() the scan cannot extract
 #      CLASS_MISSING <name> <file>:<line>  an ms-* use with no definition
 #      PAGE_UNREC <file>:<line> <detail>    markup the scan cannot read
+#      DESIGN_UNREC <file> <detail>         a design file the scan cannot read
 #      ASSET <tokens|primitives|theme>      the page loads that asset
 #    Markup the scan cannot extract — a var() split across lines, an escaped
 #    or empty token name, an element or comment that is never closed, a class
 #    or style attribute carrying HTML character references — is reported, not
 #    skipped, so markup drift fails the gate instead of passing it silently.
+#    A design file of a type the scan cannot read — anything but .css or .js —
+#    is reported the same way: its content could carry a var() use the scan
+#    never sees.
 #    An asset counts only when a real <link rel="stylesheet" href> or
 #    <script src> outside any <template> carries the exact page-relative path
 #    of the shipped file; a value that merely contains the path, a link that
 #    does not apply CSS, or a tag inside inert template content does not
 #    count. tests/validate-extraction.test.js is the regression
 #    coverage for all three checks.
-if ! scan="$(awk -v tokens=design/tokens.css -v primitives=design/primitives.css -v theme=design/theme.js -v page=reference/index.html -f - <<'AWK'
+# The design files are discovered, not hard-coded: every non-directory entry
+# under design/ reaches the scan, one path per line, so a file added to
+# design/ is scanned from the day it lands. The list travels through the
+# environment, not awk -v, which would process backslashes in a path.
+if ! design_files="$(find design '!' -type d | LC_ALL=C sort)"; then
+  fail "cannot list the files under design/"
+fi
+if [ -z "$design_files" ]; then
+  fail "no files found under design/"
+fi
+if ! scan="$(MS_UI_DESIGN_FILES="$design_files" awk -v tokens=design/tokens.css -v page=reference/index.html -f - <<'AWK'
 function line_of(text, pos,   c, k) {
   k = 1
   for (c = 1; c < pos; c++)
@@ -747,7 +762,10 @@ function rel_is_stylesheet(rel,   nr, r, t) {
 # the way a browser reads it: an identifier decoded from CSS escapes, matched
 # ASCII case-insensitively against "var" (a browser calls var() for VAR( and
 # v\61r( alike — web-platform-tests variable-reference-20 is a match test),
-# followed by a literal "("). A var() the scan cannot extract a name from —
+# followed by a literal "("). The argument name carries non-ASCII bytes too —
+# a browser reads them as identifier characters — so it is never truncated
+# mid-identifier: var(--ms-primaryé) names --ms-primaryé, not the defined
+# --ms-primary followed by junk. A var() the scan cannot extract a name from —
 # one that runs to the end of the text, or whose name is empty or written with
 # a CSS escape — is reported as TOKEN_UNREC instead of being skipped. `base`
 # is the file line of text's first character, so the reported line stays
@@ -795,7 +813,8 @@ function scan_css(text, file, base,   n, i, j, k, start, c, name, pos, vstart, p
     if (substr(text, j, 2) != "--") { i = j; continue }
     k = j + 2
     start = k
-    while (k <= n && substr(text, k, 1) ~ /[A-Za-z0-9_-]/) k++
+    while (k <= n && (substr(text, k, 1) ~ /[A-Za-z0-9_-]/ ||
+                      substr(text, k, 1) ~ /[^\000-\177]/)) k++
     if (k <= n && substr(text, k, 1) == "\\") {
       print "TOKEN_UNREC " file ":" (base + line_of(text, start) - 1) " a custom-property name written with a CSS escape cannot be extracted"
       i = k + 1
@@ -824,12 +843,21 @@ function scan_css(text, file, base,   n, i, j, k, start, c, name, pos, vstart, p
 }
 
 BEGIN {
+  # The shipped design files, one path per line, discovered by the caller.
+  # Every one is CSS or the theme script; a file of any other type is
+  # reported, not skipped, so a var() use inside it fails the gate instead
+  # of passing silently.
+  nf = split(ENVIRON["MS_UI_DESIGN_FILES"], dfiles, "\n")
+
   # The defined-token set: declarations at the start of a line in tokens.css
-  # (the rule the previous grep used). Read before any use is compared.
+  # (the rule the previous grep used). Read before any use is compared. A
+  # non-ASCII byte is an identifier character the way a browser reads one,
+  # so the name class carries it too: a defined --ms-primaryé resolves the
+  # use of that exact name, and only that name.
   tokdef = readfile(tokens)
   nt = split(tokdef, tlines, "\n")
   for (i = 1; i <= nt; i++) {
-    if (match(tlines[i], /^[[:space:]]*--ms-[A-Za-z0-9_-]+:/)) {
+    if (match(tlines[i], /^[[:space:]]*--ms-([A-Za-z0-9_-]|[^\000-\177])+:/)) {
       name = tlines[i]
       sub(/^[[:space:]]*/, "", name)
       sub(/:.*$/, "", name)
@@ -837,19 +865,36 @@ BEGIN {
     }
   }
 
+  # Classify the discovered files. CSS content feeds the defined-class set
+  # and the token scan; JS content feeds the token scan (its strings can
+  # carry CSS); anything else is reported as unreadable.
+  ncss = 0
+  for (fi = 1; fi <= nf; fi++) {
+    f = dfiles[fi]
+    if (f == "") continue
+    if (f ~ /\.css$/) {
+      ncss++
+      cssfile[ncss] = f
+      csscontent[ncss] = readfile(f)
+      rest = rest csscontent[ncss] "\n"
+    } else if (f ~ /\.js$/) {
+      scan_css(strip_css_comments(readfile(f), f, 1), f, 1)
+    } else {
+      print "DESIGN_UNREC " f " a design file the scan cannot read: only .css and .js files are scanned"
+    }
+  }
+
   # The defined-class set: .ms-* selectors in the shipped CSS (the rule the
-  # previous grep used, comments included).
-  prim = readfile(primitives)
-  rest = tokdef "\n" prim
-  while (match(rest, /\.ms-[A-Za-z0-9_-]+/)) {
+  # previous grep used, comments included), across every discovered CSS file.
+  # The name class carries non-ASCII bytes too, the way the token read does.
+  while (match(rest, /\.ms-([A-Za-z0-9_-]|[^\000-\177])+/)) {
     classdef[substr(rest, RSTART + 1, RLENGTH - 1)] = 1
     rest = substr(rest, RSTART + RLENGTH)
   }
 
-  # Uses in the shipped CSS and theme script. Comments are not uses.
-  scan_css(strip_css_comments(tokdef, tokens, 1), tokens, 1)
-  scan_css(strip_css_comments(prim, primitives, 1), primitives, 1)
-  scan_css(strip_css_comments(readfile(theme), theme, 1), theme, 1)
+  # Uses in every discovered CSS file. Comments are not uses.
+  for (ci = 1; ci <= ncss; ci++)
+    scan_css(strip_css_comments(csscontent[ci], cssfile[ci], 1), cssfile[ci], 1)
 
   # The reference page: HTML comments stripped, then walked tag by tag.
   html = strip_html_comments(readfile(page))
@@ -1133,6 +1178,13 @@ BEGIN {
 AWK
 )"; then
   fail "the design/reference scan failed to run"
+fi
+
+# A design file the scan cannot read could hide a var() use from checks 6 and
+# 7, so it fails here instead of degrading to a partial scan.
+if grep -q '^DESIGN_UNREC ' <<<"$scan"; then
+  fail "design/ carries a file the scan cannot read:
+$(grep '^DESIGN_UNREC ' <<<"$scan" | sed 's/^DESIGN_UNREC //')"
 fi
 
 # 6. Token closure: every --ms-* custom property used in the shipped CSS or
