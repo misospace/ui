@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # CI-equivalent checks for misospace/ui. Mirrors .github/workflows/ci.yaml.
-# Dependency-free: bash + grep/sed/sort/comm/awk; the JSON/version checks run
+# Dependency-free: bash + grep/sed/awk; the JSON/version checks run
 # on python3 (stdlib only) or node, whichever is present — both are
 # preinstalled on CI runners. Locally, they warn + skip only when neither is.
 #
@@ -337,28 +337,410 @@ $namespacing_violations"
 fi
 ok "design CSS selectors and custom properties are namespaced"
 
-# 6. Token closure: every --ms-* custom property used anywhere in design/ or
-#    the reference page is defined in design/tokens.css.
-used_tokens="$(grep -rhoE 'var\(--ms-[A-Za-z0-9_-]+' design/ reference/ | sed 's/^var(//' | LC_ALL=C sort -u)"
-defined_tokens="$(grep -hoE '^[[:space:]]*--ms-[A-Za-z0-9_-]+:' design/tokens.css | sed 's/^[[:space:]]*//; s/:$//' | LC_ALL=C sort -u)"
-missing_tokens="$(comm -23 <(printf '%s\n' "$used_tokens") <(printf '%s\n' "$defined_tokens"))"
-[ -z "$missing_tokens" ] || fail "undefined tokens used:
-$missing_tokens"
+# 6-8. Token closure, class closure, and asset wiring share one scan: the
+#    shipped CSS and the reference page are read the way a browser reads
+#    markup — HTML and CSS comments stripped first, tags may span lines and
+#    carry any attributes (quoted values are consumed whole), class lists are
+#    matched token by token, and script/textarea/title content is text, not
+#    markup. The scan prints one verdict line per finding:
+#      TOKEN_MISSING <name> <file>:<line>   an --ms-* use with no definition
+#      TOKEN_UNREC <file>:<line> <detail>   a var() the scan cannot extract
+#      CLASS_MISSING <name> <file>:<line>  an ms-* use with no definition
+#      PAGE_UNREC <file>:<line> <detail>    markup the scan cannot read
+#      ASSET <tokens|primitives|theme>      the page loads that asset
+#    Markup the scan cannot extract — a var() split across lines, an escaped
+#    or empty token name, an element or comment that is never closed — is
+#    reported, not skipped, so markup drift fails the gate instead of passing
+#    it silently. tests/validate-extraction.test.js is the regression
+#    coverage for all three checks.
+if ! scan="$(awk -v tokens=design/tokens.css -v primitives=design/primitives.css -v theme=design/theme.js -v page=reference/index.html -f - <<'AWK'
+function line_of(text, pos,   c, k) {
+  k = 1
+  for (c = 1; c < pos; c++)
+    if (substr(text, c, 1) == "\n") k++
+  return k
+}
+
+# Sort arr[1..n] ascending, so the failure message is deterministic.
+function isort(arr, n,   i, j, key) {
+  for (i = 2; i <= n; i++) {
+    key = arr[i]
+    j = i - 1
+    while (j >= 1 && arr[j] > key) {
+      arr[j + 1] = arr[j]
+      j--
+    }
+    arr[j + 1] = key
+  }
+}
+
+function readfile(path,   line, s) {
+  s = ""
+  while ((getline line < path) > 0) s = s line "\n"
+  close(path)
+  return s
+}
+
+# Strip HTML comments, keeping every newline inside them so reported line
+# numbers stay file-absolute. An unterminated comment swallows the rest of
+# the file; that is reported, not silently dropped. The pre-pass is not
+# tag-aware: a "<!--" inside an attribute value is taken for a comment open
+# (the same trade-off the shell version label check makes), which fails the
+# gate closed rather than passing a region it cannot read.
+function strip_html_comments(html,   out, i, n, seg, end, span, k, c, nl, cstart) {
+  out = ""
+  n = length(html)
+  i = 1
+  while (i <= n) {
+    seg = index(substr(html, i), "<!--")
+    if (seg == 0) {
+      out = out substr(html, i)
+      break
+    }
+    out = out substr(html, i, seg - 1)
+    cstart = i + seg - 1
+    i = i + seg + 3
+    end = index(substr(html, i), "-->")
+    if (end == 0) {
+      print "PAGE_UNREC " page ":" line_of(html, cstart) " an HTML comment is never closed"
+      break
+    }
+    span = substr(html, i, end + 2)
+    k = gsub(/\n/, "\n", span)
+    nl = ""
+    for (c = 0; c < k; c++) nl = nl "\n"
+    out = out nl
+    i = i + end + 2
+  }
+  return out
+}
+
+# Strip /* */ comments, keeping every line (and so every line number) intact.
+# `file` and `base` shape the report for an unterminated comment; the text's
+# first line is file line `base`.
+function strip_css_comments(css, file, base,   out, n, lines, i, line, s, d, in_c, cstart) {
+  n = split(css, lines, "\n")
+  out = ""
+  in_c = 0
+  for (i = 1; i <= n; i++) {
+    line = lines[i]
+    s = ""
+    while (length(line) > 0) {
+      if (in_c) {
+        d = index(line, "*/")
+        if (d == 0) {
+          line = ""
+        } else {
+          line = substr(line, d + 2)
+          in_c = 0
+        }
+      } else {
+        d = index(line, "/*")
+        if (d == 0) {
+          s = s line
+          line = ""
+        } else {
+          s = s substr(line, 1, d - 1)
+          cstart = i
+          line = substr(line, d + 2)
+          in_c = 1
+        }
+      }
+    }
+    out = out s "\n"
+  }
+  if (in_c)
+    print "TOKEN_UNREC " file ":" (base + cstart - 1) " a /* comment is never closed"
+  return out
+}
+
+# Parse a tag's attribute region into parallel arrays ATTR_NAME[], ATTR_VAL[],
+# and ATTR_VPOS[] (1-based position of the value's first character within the
+# tag, 0 when the attribute carries no value); return the count. Quoted values
+# are consumed whole, so a quote inside a value cannot end an attribute or
+# fake a later one, and a tag may span lines.
+function parse_attrs(tag,   i, L, c, name, val, q, start, vpos, count) {
+  count = 0
+  i = 1
+  L = length(tag)
+  while (i <= L) {
+    c = substr(tag, i, 1)
+    if (c !~ /[A-Za-z_:]/) { i++; continue }
+    name = ""
+    while (i <= L && substr(tag, i, 1) ~ /[A-Za-z0-9_:.-]/) {
+      name = name substr(tag, i, 1)
+      i++
+    }
+    while (i <= L && substr(tag, i, 1) ~ /[[:space:]]/) i++
+    val = ""
+    vpos = 0
+    if (i <= L && substr(tag, i, 1) == "=") {
+      i++
+      while (i <= L && substr(tag, i, 1) ~ /[[:space:]]/) i++
+      if (i <= L && (substr(tag, i, 1) == "\"" || substr(tag, i, 1) == "'")) {
+        q = substr(tag, i, 1)
+        i++
+        start = i
+        while (i <= L && substr(tag, i, 1) != q) i++
+        val = substr(tag, start, i - start)
+        vpos = start
+        if (i <= L) i++
+      } else {
+        start = i
+        vpos = i
+        while (i <= L && substr(tag, i, 1) !~ /[[:space:]]/) i++
+        val = substr(tag, start, i - start)
+      }
+    }
+    count++
+    ATTR_NAME[count] = name
+    ATTR_VAL[count] = val
+    ATTR_VPOS[count] = vpos
+  }
+  return count
+}
+
+# Scan css text for var() references. Every --ms-* name is recorded as a use;
+# useloc[] keeps the first site as "<file>:<line>". A var() the scan cannot
+# extract a name from — one that runs to the end of the text, or whose name is
+# empty or written with a CSS escape — is reported as TOKEN_UNREC instead of
+# being skipped. `base` is the file line of text's first character, so the
+# reported line stays file-absolute for excerpts (style blocks, style
+# attributes).
+function scan_css(text, file, base,   n, i, j, k, start, c, name, pos) {
+  n = length(text)
+  i = 1
+  while (i <= n) {
+    if (substr(text, i, 4) != "var(") { i++; continue }
+    j = i + 4
+    while (j <= n && substr(text, j, 1) ~ /[[:space:]]/) j++
+    if (j > n) {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, i) - 1) " var( runs to the end of the text with no argument"
+      break
+    }
+    c = substr(text, j, 1)
+    if (c == ")") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, j) - 1) " var() carries no argument"
+      i = j + 1
+      continue
+    }
+    if (c != "-") { i = j; continue }
+    if (substr(text, j, 2) != "--") { i = j; continue }
+    k = j + 2
+    start = k
+    while (k <= n && substr(text, k, 1) ~ /[A-Za-z0-9_-]/) k++
+    if (k <= n && substr(text, k, 1) == "\\") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, start) - 1) " a custom-property name written with a CSS escape cannot be extracted"
+      i = k + 1
+      continue
+    }
+    name = substr(text, start, k - start)
+    if (name == "") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, start) - 1) " var(-- carries no name"
+      i = k + 1
+      continue
+    }
+    if (name == "ms-") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, start) - 1) " var(--ms- carries an empty token name"
+      i = k + 1
+      continue
+    }
+    if (name ~ /^ms-/) {
+      pos = base + line_of(text, start) - 1
+      if (!(("--" name) in useloc)) {
+        useloc["--" name] = file ":" pos
+        seen_use["--" name] = 1
+      }
+    }
+    i = k
+  }
+}
+
+BEGIN {
+  # The defined-token set: declarations at the start of a line in tokens.css
+  # (the rule the previous grep used). Read before any use is compared.
+  tokdef = readfile(tokens)
+  nt = split(tokdef, tlines, "\n")
+  for (i = 1; i <= nt; i++) {
+    if (match(tlines[i], /^[[:space:]]*--ms-[A-Za-z0-9_-]+:/)) {
+      name = tlines[i]
+      sub(/^[[:space:]]*/, "", name)
+      sub(/:.*$/, "", name)
+      defined[name] = 1
+    }
+  }
+
+  # The defined-class set: .ms-* selectors in the shipped CSS (the rule the
+  # previous grep used, comments included).
+  prim = readfile(primitives)
+  rest = tokdef "\n" prim
+  while (match(rest, /\.ms-[A-Za-z0-9_-]+/)) {
+    classdef[substr(rest, RSTART + 1, RLENGTH - 1)] = 1
+    rest = substr(rest, RSTART + RLENGTH)
+  }
+
+  # Uses in the shipped CSS and theme script. Comments are not uses.
+  scan_css(strip_css_comments(tokdef, tokens, 1), tokens, 1)
+  scan_css(strip_css_comments(prim, primitives, 1), primitives, 1)
+  scan_css(strip_css_comments(readfile(theme), theme, 1), theme, 1)
+
+  # The reference page: HTML comments stripped, then walked tag by tag.
+  html = strip_html_comments(readfile(page))
+  n = length(html)
+  i = 1
+  while (i <= n) {
+    if (substr(html, i, 1) != "<" || substr(html, i + 1, 1) !~ /[A-Za-z]/) { i++; continue }
+    j = i + 1
+    name = ""
+    while (j <= n && substr(html, j, 1) ~ /[A-Za-z0-9-]/) {
+      name = name substr(html, j, 1)
+      j++
+    }
+    # The tag region (what parse_attrs sees) starts here, after the name;
+    # attribute positions are relative to it.
+    tagbase = j
+    tag = ""
+    terminated = 0
+    while (j <= n) {
+      c = substr(html, j, 1)
+      if (c == "\"" || c == "'") {
+        tag = tag c
+        j++
+        while (j <= n) {
+          tag = tag substr(html, j, 1)
+          if (substr(html, j, 1) == c) { j++; break }
+          j++
+        }
+        continue
+      }
+      if (c == ">") { terminated = 1; j++; break }
+      tag = tag c
+      j++
+    }
+    if (!terminated) {
+      print "PAGE_UNREC " page ":" line_of(html, i) " <" name " element is never closed"
+      break
+    }
+    lname = tolower(name)
+    # Attributes first — a raw-text element's tag still carries them (the
+    # <script src> that loads theme.js is one).
+    count = parse_attrs(tag)
+    for (k = 1; k <= count; k++) {
+      an = tolower(ATTR_NAME[k])
+      if (an == "class") {
+        # Token by token: a substring like not-ms-x is not the ms-x class.
+        ncls = split(ATTR_VAL[k], classes, /[[:space:]]+/)
+        for (m = 1; m <= ncls; m++) {
+          if (classes[m] ~ /^ms-/ && !(classes[m] in classloc)) {
+            classloc[classes[m]] = page ":" line_of(html, tagbase + ATTR_VPOS[k] - 1)
+            seen_class[classes[m]] = 1
+          }
+        }
+      } else if (an == "style") {
+        # An inline style attribute is CSS; its var() uses count.
+        sbase = (ATTR_VPOS[k] > 0) ? line_of(html, tagbase + ATTR_VPOS[k] - 1) : line_of(html, i)
+        scan_css(strip_css_comments(ATTR_VAL[k], page, sbase), page, sbase)
+      } else if (lname == "link" && an == "href") {
+        if (index(ATTR_VAL[k], "design/tokens.css") > 0) asset["tokens"] = 1
+        if (index(ATTR_VAL[k], "design/primitives.css") > 0) asset["primitives"] = 1
+      } else if (lname == "script" && an == "src") {
+        if (index(ATTR_VAL[k], "design/theme.js") > 0) asset["theme"] = 1
+      }
+    }
+    # Raw-text elements: their content is text, not markup — not even
+    # comments. Skip past the matching close tag.
+    if (lname == "script" || lname == "textarea" || lname == "title") {
+      k = index(tolower(substr(html, j)), "</" lname)
+      if (k == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " element is never closed"
+        break
+      }
+      gt = index(substr(html, j + k - 1), ">")
+      if (gt == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " close tag is never finished"
+        break
+      }
+      i = j + k + gt - 1
+      continue
+    }
+    # A <style> element's content is CSS: scan it, then skip past it.
+    if (lname == "style") {
+      k = index(tolower(substr(html, j)), "</style>")
+      if (k == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <style element is never closed"
+        break
+      }
+      gt = index(substr(html, j + k - 1), ">")
+      if (gt == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <style close tag is never finished"
+        break
+      }
+      sbase = line_of(html, j)
+      scan_css(strip_css_comments(substr(html, j, k - 1), page, sbase), page, sbase)
+      i = j + k + gt - 1
+      continue
+    }
+    i = j
+  }
+
+  # Verdicts. The missing families are sorted by name so the failure message
+  # is deterministic; the rest follow in scan order.
+  mt = 0
+  for (tn in seen_use)
+    if (!(tn in defined)) { mt++; miss_t[mt] = tn }
+  isort(miss_t, mt)
+  for (i = 1; i <= mt; i++)
+    print "TOKEN_MISSING " miss_t[i] " " useloc[miss_t[i]]
+  mc = 0
+  for (cn in seen_class)
+    if (!(cn in classdef)) { mc++; miss_c[mc] = cn }
+  isort(miss_c, mc)
+  for (i = 1; i <= mc; i++)
+    print "CLASS_MISSING " miss_c[i] " " classloc[miss_c[i]]
+  split("tokens primitives theme", aorder, " ")
+  for (i = 1; i <= 3; i++)
+    if (aorder[i] in asset)
+      print "ASSET " aorder[i]
+}
+AWK
+)"; then
+  fail "the design/reference scan failed to run"
+fi
+
+# 6. Token closure: every --ms-* custom property used in the shipped CSS or
+#    the reference page — inline style attributes and the page's style block
+#    included — is defined in design/tokens.css.
+if grep -q '^TOKEN_MISSING ' <<<"$scan"; then
+  fail "undefined tokens used:
+$(grep '^TOKEN_MISSING ' <<<"$scan" | sed -E 's/^TOKEN_MISSING ([^ ]+) (.*)$/\1 (\2)/')"
+fi
+if grep -q '^TOKEN_UNREC ' <<<"$scan"; then
+  fail "the token check cannot extract these var() references:
+$(grep '^TOKEN_UNREC ' <<<"$scan" | sed 's/^TOKEN_UNREC //')"
+fi
 ok "all --ms-* tokens used are defined in tokens.css"
 
 # 7. Class closure: every ms-* class used in the reference page is defined in
 #    design/ CSS (the page's demo-* classes are intentionally out of scope).
-used_classes="$(grep -ohE 'class="[^"]*"' reference/index.html | grep -ohE '\bms-[A-Za-z0-9_-]+' | LC_ALL=C sort -u)"
-defined_classes="$(grep -hoE '\.ms-[A-Za-z0-9_-]+' design/primitives.css design/tokens.css | sed 's/^\.//' | LC_ALL=C sort -u)"
-missing_classes="$(comm -23 <(printf '%s\n' "$used_classes") <(printf '%s\n' "$defined_classes"))"
-[ -z "$missing_classes" ] || fail "ms-* classes used in reference/index.html but not defined in design/:
-$missing_classes"
+#    Markup the scan cannot read fails here too — the class and asset verdicts
+#    come from the same pass.
+if grep -q '^CLASS_MISSING ' <<<"$scan"; then
+  fail "ms-* classes used in reference/index.html but not defined in design/:
+$(grep '^CLASS_MISSING ' <<<"$scan" | sed -E 's/^CLASS_MISSING ([^ ]+) (.*)$/\1 (\2)/')"
+fi
+if grep -q '^PAGE_UNREC ' <<<"$scan"; then
+  fail "reference page has markup the scan cannot verify:
+$(grep '^PAGE_UNREC ' <<<"$scan" | sed 's/^PAGE_UNREC //')"
+fi
 ok "all ms-* classes used in the reference page are defined"
 
-# 8. The reference page loads the shipped assets.
-grep -q 'design/tokens.css' reference/index.html || fail "reference page does not load tokens.css"
-grep -q 'design/primitives.css' reference/index.html || fail "reference page does not load primitives.css"
-grep -q 'design/theme.js' reference/index.html || fail "reference page does not load theme.js"
+# 8. The reference page loads the shipped assets: each one must appear in a
+#    real <link href> or <script src> attribute. A path that only occurs in
+#    text — an HTML comment, prose, a script string — no longer counts.
+for pair in tokens:design/tokens.css primitives:design/primitives.css theme:design/theme.js; do
+  grep -q "^ASSET ${pair%%:*}$" <<<"$scan" ||
+    fail "reference page does not load ${pair#*:}"
+done
 ok "reference page loads the shipped assets"
 
 # 9. License is AGPL-3.0.
