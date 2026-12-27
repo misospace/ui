@@ -630,6 +630,56 @@ t("fails when an asset tag sits inside raw-text element content", () => {
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when a base href element would resolve the asset URLs elsewhere", () => {
+  const root = makeRepoCopy();
+  // <base href="/other/"> sets the document base URL: the browser parses the
+  // asset hrefs against /other/, not the page directory, so the literal path
+  // comparisons no longer describe what loads. The scan reports the element
+  // instead of guessing. (misospace/ui#53 review finding.)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<link[^>]*design\/tokens\.css[^>]*>)/,
+    '<base href="/other/">\n    $1'
+  );
+  assert.notEqual(mutated, html, "tokens link not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /reference\/index\.html:\d+ a <base href> element/);
+});
+
+t("fails when a base href element sits inside a template", () => {
+  const root = makeRepoCopy();
+  // The walk scans template content for uses because a clone would activate
+  // them; a cloned base element would set the document base URL the same
+  // way, so the verdict fires there too.
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <template><base href="/other/"></template>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /reference\/index\.html:\d+ a <base href> element/);
+});
+
+t("passes when a base element carries only target", () => {
+  const root = makeRepoCopy();
+  // The frozen base URL comes from the first base element with an href
+  // content attribute (HTML Standard 4.2.3): a target-only base sets no
+  // base URL, so the gate must not raise a false verdict.
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <base target="_blank">');
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails when a new design CSS file references an undefined token", () => {
   const root = makeRepoCopy();
   // Discovery, not a fixed list: a CSS file that is not one of the two named
@@ -658,10 +708,12 @@ t("passes when a new design CSS file uses only defined tokens", () => {
   assert.equal(status, 0, output);
 });
 
-t("passes when a new design CSS file defines a class the page uses", () => {
+t("fails when the page uses a class defined only in a design CSS file it does not load", () => {
   const root = makeRepoCopy();
-  // The defined-class set comes from every discovered CSS file, so a class
-  // defined only in a new design CSS file resolves when the page uses it.
+  // A class defined only in an extra design CSS file the page does not link
+  // renders unstyled: the scan reports it as defined only in CSS the page
+  // does not load, instead of passing the class without its styles.
+  // (misospace/ui#53 review finding.)
   fs.writeFileSync(
     path.join(root, "design/extra.css"),
     ".ms-extraction-extra {\n  color: #0f172a;\n}\n"
@@ -672,6 +724,39 @@ t("passes when a new design CSS file defines a class the page uses", () => {
     '$1\n    <span class="ms-extraction-extra"></span>'
   );
   assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in the reference page are defined only in design CSS the page does not load:/
+  );
+  assert.match(
+    output,
+    /ms-extraction-extra \(reference\/index\.html:\d+\) defined in design\/extra\.css/
+  );
+});
+
+t("passes when the page loads a new design CSS file that defines the class it uses", () => {
+  const root = makeRepoCopy();
+  // The loaded-stylesheet rule must not raise a false verdict: once the page
+  // links the extra CSS file, the class it defines resolves and the gate
+  // stays green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: #0f172a;\n}\n"
+  );
+  const html = readPage(root);
+  const mutated = html
+    .replace(
+      /(<link[^>]*design\/primitives\.css[^>]*>)/,
+      '$1\n    <link rel="stylesheet" href="../design/extra.css">'
+    )
+    .replace(
+      /(<body[^>]*>)/,
+      '$1\n    <span class="ms-extraction-extra"></span>'
+    );
+  assert.notEqual(mutated, html, "anchors not found");
   writePage(root, mutated);
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);

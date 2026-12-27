@@ -376,6 +376,8 @@ ok "design CSS selectors and custom properties are namespaced"
 #      TOKEN_MISSING <name> <file>:<line>   an --ms-* use with no definition
 #      TOKEN_UNREC <file>:<line> <detail>   a var() the scan cannot extract
 #      CLASS_MISSING <name> <file>:<line>  an ms-* use with no definition
+#      CLASS_UNLOADED <name> <file>:<line> <files>  an ms-* use defined only
+#        in CSS files the page does not load
 #      PAGE_UNREC <file>:<line> <detail>    markup the scan cannot read
 #      DESIGN_UNREC <file> <detail>         a design file the scan cannot read
 #      ASSET <tokens|primitives|theme>      the page loads that asset
@@ -392,6 +394,13 @@ ok "design CSS selectors and custom properties are namespaced"
 #    does not apply CSS, or a tag inside inert template content does not
 #    count. tests/validate-extraction.test.js is the regression
 #    coverage for all three checks.
+#    A class used on the page must carry styles on the page: the defined-class
+#    set is the shipped CSS, but a class defined only in a design CSS file
+#    the page does not link fails check 8 as unloaded — the contributing
+#    files must be wired into the page. And a <base href> element sets the
+#    document base URL the browser parses the page's relative URLs against,
+#    so the scan reports it as PAGE_UNREC instead of comparing literal paths
+#    the browser would resolve elsewhere.
 # The design files are discovered, not hard-coded: every non-directory entry
 # under design/ reaches the scan, one path per line, so a file added to
 # design/ is scanned from the day it lands. The list travels through the
@@ -878,11 +887,13 @@ BEGIN {
     }
   }
 
-  # Classify the discovered files. CSS content feeds the defined-class set
-  # and the token scan; JS content feeds the token scan (its strings can
-  # carry CSS); anything else is reported without being read. A .css or .js
-  # file that cannot be read is reported too: reading it as empty would
-  # hide its var() uses without a verdict.
+  # Classify the discovered files. CSS content feeds the token scan and is
+  # kept for the defined-class sets, built after the page walk — the shipped
+  # set from every discovered CSS file, the loaded subset from the files the
+  # page links; JS content feeds the token scan (its strings can carry CSS);
+  # anything else is reported without being read. A .css or .js file that
+  # cannot be read is reported too: reading it as empty would hide its var()
+  # uses without a verdict.
   ncss = 0
   for (fi = 1; fi <= nf; fi++) {
     f = dfiles[fi]
@@ -900,18 +911,9 @@ BEGIN {
       ncss++
       cssfile[ncss] = f
       csscontent[ncss] = content
-      rest = rest content "\n"
     } else {
       scan_css(strip_css_comments(content, f, 1), f, 1)
     }
-  }
-
-  # The defined-class set: .ms-* selectors in the shipped CSS (the rule the
-  # previous grep used, comments included), across every discovered CSS file.
-  # The name class carries non-ASCII bytes too, the way the token read does.
-  while (match(rest, /\.ms-([A-Za-z0-9_-]|[^\000-\177])+/)) {
-    classdef[substr(rest, RSTART + 1, RLENGTH - 1)] = 1
-    rest = substr(rest, RSTART + RLENGTH)
   }
 
   # Uses in every discovered CSS file. Comments are not uses.
@@ -1061,6 +1063,7 @@ BEGIN {
     tag_src = ""
     has_href = 0
     has_src = 0
+    has_base_href = 0
     for (k = 1; k <= count; k++) {
       an = tolower(ATTR_NAME[k])
       if (an == "class") {
@@ -1100,6 +1103,8 @@ BEGIN {
         if (!has_href) { tag_href = ATTR_VAL[k]; has_href = 1 }
       } else if (lname == "script" && an == "src") {
         if (!has_src) { tag_src = ATTR_VAL[k]; has_src = 1 }
+      } else if (lname == "base" && an == "href") {
+        has_base_href = 1
       }
     }
     # The asset verdicts, after the attribute loop: rel and href must agree
@@ -1109,14 +1114,31 @@ BEGIN {
     # case, a normalized detour) does not match this exact path and is not
     # counted, so check 8 fails closed on it. Template content is inert: a
     # link or script tag inside a <template> does not load, so it never
-    # counts toward check 8.
+    # counts toward check 8. A stylesheet the page loads also feeds the
+    # defined-class set, mapped to its design/ path; the set is built after
+    # the walk, and an href that maps to no discovered file simply adds no
+    # definitions.
     if (tpl_depth == 0) {
       if (lname == "link" && has_href && rel_is_stylesheet(tag_rel)) {
         if (tag_href == "../design/tokens.css") asset["tokens"] = 1
         if (tag_href == "../design/primitives.css") asset["primitives"] = 1
+        if (substr(tag_href, 1, 10) == "../design/")
+          loadedcss["design/" substr(tag_href, 11)] = 1
       }
       if (lname == "script" && has_src && tag_src == "../design/theme.js") asset["theme"] = 1
     }
+    # A <base href> element sets the document base URL the browser parses
+    # the page's relative URLs against — the asset hrefs and the
+    # loaded-stylesheet mapping above included — so the literal comparisons
+    # no longer describe what loads. The scan does not model parse-time URL
+    # resolution, so it reports the element instead of guessing. It fires on
+    # template content too: the walk scans template uses because a clone
+    # would activate them, and a cloned base element would set the base URL
+    # the same way. A <base> without href sets no base URL (HTML Standard
+    # 4.2.3: the frozen base URL comes from the first base element with an
+    # href content attribute) and does not fire.
+    if (has_base_href)
+      print "PAGE_UNREC " page ":" line_of(html, i) " a <base href> element changes how the browser resolves the page's relative URLs, so the scan cannot verify the asset wiring"
     # Raw-text elements: their content is text, not markup — not even
     # comments. Skip past the matching close tag. A close tag is </lname
     # followed by a boundary — whitespace, /, or > — the way a browser
@@ -1178,6 +1200,25 @@ BEGIN {
   if (tpl_depth > 0)
     print "PAGE_UNREC " page ":" line_of(html, tplpos[tpl_depth]) " <template element is never closed"
 
+  # The defined-class set: .ms-* selectors in the shipped CSS (the rule the
+  # previous grep used, comments included), across every discovered CSS file,
+  # plus the owner of each class. The loaded subset — the files the page
+  # links — is what a class used on the page must resolve against: a class
+  # defined only in a file the page does not link has no styles on the page,
+  # so check 8 reports it as unloaded. The name class carries non-ASCII bytes
+  # too, the way the token read does.
+  for (ci = 1; ci <= ncss; ci++) {
+    f = cssfile[ci]
+    cc = csscontent[ci]
+    while (match(cc, /\.ms-([A-Za-z0-9_-]|[^\000-\177])+/)) {
+      nm = substr(cc, RSTART + 1, RLENGTH - 1)
+      classdef[nm] = 1
+      classowner[nm SUBSEP f] = 1
+      if (f in loadedcss) classdef_loaded[nm] = 1
+      cc = substr(cc, RSTART + RLENGTH)
+    }
+  }
+
   # Verdicts. The missing families are sorted by name so the failure message
   # is deterministic; the rest follow in scan order.
   mt = 0
@@ -1192,6 +1233,21 @@ BEGIN {
   isort(miss_c, mc)
   for (i = 1; i <= mc; i++)
     print "CLASS_MISSING " miss_c[i] " " classloc[miss_c[i]]
+  # A class defined in the shipped CSS but in no file the page loads has no
+  # styles on the page: report it with the files that define it, so the gate
+  # fails on the wiring instead of passing the class unstyled.
+  mu = 0
+  for (cn in seen_class)
+    if ((cn in classdef) && !(cn in classdef_loaded)) { mu++; unl_c[mu] = cn }
+  isort(unl_c, mu)
+  for (i = 1; i <= mu; i++) {
+    cn = unl_c[i]
+    detail = ""
+    for (ci = 1; ci <= ncss; ci++)
+      if ((cn SUBSEP cssfile[ci]) in classowner)
+        detail = detail (detail == "" ? "" : ", ") cssfile[ci]
+    print "CLASS_UNLOADED " cn " " classloc[cn] " " detail
+  }
   split("tokens primitives theme", aorder, " ")
   for (i = 1; i <= 3; i++)
     if (aorder[i] in asset)
@@ -1225,7 +1281,8 @@ ok "all --ms-* tokens used are defined in tokens.css"
 # 7. Class closure: every ms-* class used in the reference page is defined in
 #    design/ CSS (the page's demo-* classes are intentionally out of scope).
 #    Markup the scan cannot read fails here too — the class and asset verdicts
-#    come from the same pass.
+#    come from the same pass, and a <base href> element, which would change
+#    how the browser resolves the page's URLs, fails here.
 if grep -q '^CLASS_MISSING ' <<<"$scan"; then
   fail "ms-* classes used in reference/index.html but not defined in design/:
 $(grep '^CLASS_MISSING ' <<<"$scan" | sed -E 's/^CLASS_MISSING ([^ ]+) (.*)$/\1 (\2)/')"
@@ -1241,11 +1298,22 @@ ok "all ms-* classes used in the reference page are defined"
 #    is exactly the page-relative path of the shipped file. A path that only
 #    occurs in text — an HTML comment, prose, a script string — does not count,
 #    and neither does a value that merely contains the path ("...css.missing")
-#    or a link that does not apply CSS (no rel="stylesheet").
+#    or a link that does not apply CSS (no rel="stylesheet"). A page carrying
+#    a <base href> element fails the scan at check 7 before this check runs:
+#    the browser would resolve these paths against the base, not the page.
+#    The page's class wiring is verified here too, after the asset verdicts:
+#    a class used on the page must be defined in CSS the page loads. A class
+#    defined only in a design CSS file the page does not link has no styles
+#    on the page, so it fails here — after the asset greps, so a page missing
+#    asset tags still reports the asset failure first.
 for pair in tokens:design/tokens.css primitives:design/primitives.css theme:design/theme.js; do
   grep -q "^ASSET ${pair%%:*}$" <<<"$scan" ||
     fail "reference page does not load ${pair#*:}"
 done
+if grep -q '^CLASS_UNLOADED ' <<<"$scan"; then
+  fail "ms-* classes used in the reference page are defined only in design CSS the page does not load:
+$(grep '^CLASS_UNLOADED ' <<<"$scan" | sed -E 's/^CLASS_UNLOADED ([^ ]+) ([^ ]+) (.*)$/\1 (\2) defined in \3/')"
+fi
 ok "reference page loads the shipped assets"
 
 # 9. License is AGPL-3.0.
