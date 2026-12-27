@@ -365,13 +365,17 @@ ok "design CSS selectors and custom properties are namespaced"
 #    shipped design files — discovered under design/ instead of hard-coded —
 #    and the reference page are read the way a browser reads markup. HTML and
 #    CSS comments are stripped first, tags may span lines and
-#    carry any attributes (quoted values are consumed whole), class lists are
+#    carry any attributes (quoted values are consumed whole), tag names run to
+#    the first whitespace, "/", or ">" the way the tokenizer reads them (so
+#    <link.foo> is an unknown element, not a <link>), class lists are
 #    matched token by token, var() function names are decoded from CSS
 #    escapes and matched case-insensitively, raw-text element content (script,
 #    style, textarea, title, xmp, iframe, noembed, noframes, noscript,
 #    plaintext) is text and not markup — style content included, so its
-#    <!-- --> CDO/CDC tokens stay for the CSS scan — and template content is
-#    inert. The scan prints one verdict line per
+#    <!-- --> CDO/CDC tokens stay for the CSS scan — script content of a
+#    script the browser runs is scanned for var() uses the way a design .js
+#    file is (a data block or nomodule script carries data, not code), and
+#    template content is inert. The scan prints one verdict line per
 #    finding:
 #      TOKEN_MISSING <name> <file>:<line>   an --ms-* use with no definition
 #      TOKEN_UNREC <file>:<line> <detail>   a var() the scan cannot extract
@@ -530,16 +534,24 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
       continue
     }
     if (in_tag) {
-      # Inside a tag. A quoted attribute value runs to its matching quote
-      # (HTML has no backslash escapes in attribute values), so a "<!--"
-      # inside it is just text. A ">" outside quotes ends the tag. The tag name
-      # is captured so a raw-text element (script/textarea/title) switches the
-      # pre-pass into raw-text mode at its start tag.
+      # Inside a tag, in two regions. The name region runs to the first
+      # whitespace or "/" — the tokenizer's tag name state appends every
+      # other character to the name, quotes included — so "<link.foo" and
+      # "<script"foo"" are single names, not a link or a script: the raw-text
+      # check at the tag's ">" must see the full name, or it would switch
+      # into raw-text mode for an element the browser does not treat as raw
+      # text and leave a <!-- --> inside its content unstripped for the
+      # walker. The attribute region is where quotes matter: a quoted
+      # attribute value runs to its matching quote (HTML has no backslash
+      # escapes in attribute values), so a "<!--" inside it is just text. A
+      # ">" outside quotes ends the tag. The tag name is captured so a
+      # raw-text element (script/textarea/title) switches the pre-pass into
+      # raw-text mode at its start tag.
       if (in_q != "") {
         if (c == in_q) in_q = ""
         out = out c
         i++
-      } else if (c == "\"" || c == "'") {
+      } else if (name_done && (c == "\"" || c == "'")) {
         in_q = c
         out = out c
         i++
@@ -554,12 +566,12 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
         if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
           raw = tl
       } else if (!name_done) {
-        if (c ~ /[A-Za-z0-9-]/) {
-          tagname = tagname c
+        if (c ~ /[[:space:]]/ || c == "/") {
+          name_done = 1
           out = out c
           i++
         } else {
-          name_done = 1
+          tagname = tagname c
           out = out c
           i++
         }
@@ -1053,10 +1065,19 @@ BEGIN {
       continue
     }
     if (substr(html, i, 1) != "<" || substr(html, i + 1, 1) !~ /[A-Za-z]/) { i++; continue }
+    # The start-tag name runs to the first whitespace, "/", or ">" — the way
+    # the tokenizer's tag name state reads it, appending every other character
+    # to the name. "<link.foo" is one tag named "link.foo", not a <link>
+    # carrying attributes: reading the name only over [A-Za-z0-9-] would see
+    # "link", count its href as an asset, and pass check 8 while the browser
+    # creates an unknown element and loads nothing. The end-tag name above is
+    # read over the same boundary.
     j = i + 1
     name = ""
-    while (j <= n && substr(html, j, 1) ~ /[A-Za-z0-9-]/) {
-      name = name substr(html, j, 1)
+    while (j <= n) {
+      c = substr(html, j, 1)
+      if (c ~ /[[:space:]]/ || c == "/" || c == ">") break
+      name = name c
       j++
     }
     # The tag region (what parse_attrs sees) starts here, after the name;
@@ -1229,6 +1250,22 @@ BEGIN {
         print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " close tag is never finished"
         break
       }
+      # A script the browser runs can carry CSS in its strings: an inline
+      # assignment like element.style.color = "var(--ms-x)" is a token use
+      # the page makes, so its content is scanned for var() the way a
+      # discovered design .js file is. A script with a src attribute is
+      # skipped: the spec fetches the script from the URL instead of using
+      # the element's child text as the script content, so the browser never
+      # runs the inline text (the fetched file is scanned as a design .js
+      # file). A script that never runs in the reference environment — a data
+      # block, or nomodule — carries data, not code: no use hides in its
+      # text. Template content is scanned too: a clone activates the script,
+      # the same reason its classes are.
+      if (lname == "script" && !has_src &&
+          script_executes(has_type, tag_type, has_nomodule)) {
+        sbase = line_of(html, j)
+        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase)
+      }
       i = cpos + gt
       continue
     }
@@ -1334,8 +1371,9 @@ $(grep '^DESIGN_UNREC ' <<<"$scan" | sed 's/^DESIGN_UNREC //')"
 fi
 
 # 6. Token closure: every --ms-* custom property used in the shipped CSS or
-#    the reference page — inline style attributes and the page's style block
-#    included — is defined in design/tokens.css.
+#    the reference page — inline style attributes, the page's style block, and
+#    the strings of an inline script the browser runs included — is defined in
+#    design/tokens.css.
 if grep -q '^TOKEN_MISSING ' <<<"$scan"; then
   fail "undefined tokens used:
 $(grep '^TOKEN_MISSING ' <<<"$scan" | sed -E 's/^TOKEN_MISSING ([^ ]+) (.*)$/\1 (\2)/')"
@@ -1368,8 +1406,10 @@ ok "all ms-* classes used in the reference page are defined"
 #    comment, prose, a script string — does not count, and neither does a value
 #    that merely contains the path ("...css.missing"), a link that does not
 #    apply CSS (no rel="stylesheet", or a media query that never matches the
-#    page), or a script that never executes (a data-block type, or nomodule in
-#    a module-supporting browser). A page carrying a <base href> element fails
+#    page), a script that never executes (a data-block type, or nomodule in
+#    a module-supporting browser), or a tag whose name is not exactly link or
+#    script — <link.foo> is an unknown element, not a <link>, and loads
+#    nothing. A page carrying a <base href> element fails
 #    the scan at check 7 before this check runs: the browser would resolve
 #    these paths against the base, not the page. The page's class wiring is
 #    verified here too, after the asset verdicts: a class used on the page must

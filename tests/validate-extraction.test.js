@@ -324,6 +324,130 @@ t("fails when the theme.js script is nomodule", () => {
   assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
 });
 
+t("fails when the tokens link tag name carries a suffix", () => {
+  const root = makeRepoCopy();
+  // The tokenizer reads a tag name to the first whitespace, "/", or ">", so
+  // <link.foo> is one tag named "link.foo" — an unknown element, not a
+  // <link>. The browser loads no stylesheet from it, so its href must not
+  // count toward check 8. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link.foo rel="stylesheet" href="../design/tokens.css" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when the theme.js script tag name carries a suffix", () => {
+  const root = makeRepoCopy();
+  // Same class as the link case: <script.foo> is an unknown element, not a
+  // <script>, so the browser never fetches or runs the src. Its content is
+  // markup, not raw text, which the full-name read also gets right.
+  // (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script.foo src="../design/theme.js"></script.foo>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
+});
+
+t("fails when a quote in a tag name hides a comment with a fake asset tag", () => {
+  const root = makeRepoCopy();
+  // The tokenizer's tag name state appends quotes to the name, so
+  // <script"foo"> is one unknown element, not a <script>: its content is
+  // markup, not raw text, and a <!-- --> inside it is a real comment the
+  // browser ignores. The pre-pass and the walker must read the same full
+  // name: stop the name at the quote and the pre-pass switches into raw-text
+  // mode and leaves the comment unstripped, while the walker — reading the
+  // full name, so it treats the content as markup — walks the fake <link>
+  // inside it as a real tag and counts an asset the browser never loads.
+  // (misospace/ui#53 review finding, tag-name class.)
+  mutate(root, PAGE, '<link rel="stylesheet" href="../design/tokens.css" />', "");
+  mutate(
+    root,
+    PAGE,
+    "  </head>",
+    '    <script"foo"><!-- <link rel="stylesheet" href="../design/tokens.css"> --></script.foo>\n  </head>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when an inline script assigns an undefined token through var()", () => {
+  const root = makeRepoCopy();
+  // The browser runs the inline script and resolves var() in its strings the
+  // way it resolves a design .js file's: an undefined use is real, and check
+  // 6 must see it instead of skipping script content.
+  // (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js"></script>\n' +
+      '    <script>document.body.style.color = "var(--ms-no-such-token)";</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(reference\/index\.html:\d+\)/);
+});
+
+t("passes when an inline script uses a defined token", () => {
+  const root = makeRepoCopy();
+  // The scan must not raise a false verdict on a defined token the page
+  // script applies: the use resolves and the gate stays green.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js"></script>\n' +
+      '    <script>document.body.style.color = "var(--ms-border)";</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a data block carries text that looks like a token use", () => {
+  const root = makeRepoCopy();
+  // type="application/json" is a data block: the browser never processes the
+  // script, so its text is data, not code — a var() inside it is not a use
+  // the page makes, the same reason its src never loads in check 8.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js"></script>\n' +
+      '    <script type="application/json">{"c":"var(--ms-no-such-token)"}</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("does not scan the content of a script that carries a src attribute", () => {
+  const root = makeRepoCopy();
+  // The spec fetches a src script from the URL instead of using the element's
+  // child text as the script content, so the browser never runs the inline
+  // text: a var() inside it is not a use the page makes. The fetched file is
+  // scanned as a discovered design .js file instead.
+  // (misospace/ui#53 review note.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js">document.title = "var(--ms-no-such-token)";</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails when a stylesheet is linked behind media that never applies", () => {
   const root = makeRepoCopy();
   // media="not all" matches no environment, so the browser never applies the
