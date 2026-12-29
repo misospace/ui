@@ -117,8 +117,11 @@ function lineof(css, pos,   tmp, c) {
 # unescaped newline ends a string (a bad-string token): the next line starts
 # outside it, so a /* there is a comment again. Only a backslash escaping the
 # newline itself — at end of line, or before a CR at end of line (the
-# first half of the CRLF newline) — continues the string across lines.
-function strip_comments(css,   out, n, lines, i, last, line, s, d, in_c, in_s, esc, esc_nl, c) {
+# first half of the CRLF newline) — continues the string across lines. A
+# backslash outside a string escapes the next character too (CSS Syntax 3
+# 4.3.7): an escaped quote is an identifier character, not a string opener,
+# and an escaped /* does not open a comment.
+function strip_comments(css,   out, n, lines, i, last, line, s, d, in_c, in_s, esc, esc_nl, c, hexn) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -173,6 +176,31 @@ function strip_comments(css,   out, n, lines, i, last, line, s, d, in_c, in_s, e
           s = s c
           esc_nl = 0
           line = substr(line, 2)
+        }
+      } else if (c == "\\") {
+        # Copy the escape whole — up to six hex digits plus one terminating
+        # whitespace, or a single character — so the escaped character is
+        # never re-read as a quote or a comment opener. A backslash at end
+        # of line escapes nothing in this line (a backslash-newline is not
+        # a valid escape), so the next line starts unescaped.
+        s = s c
+        line = substr(line, 2)
+        if (length(line) > 0) {
+          if (substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+            hexn = 0
+            while (hexn < 6 && length(line) > 0 && substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+              hexn++
+            }
+            if (length(line) > 0 && substr(line, 1, 1) ~ /[[:space:]]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+            }
+          } else {
+            s = s substr(line, 1, 1)
+            line = substr(line, 2)
+          }
         }
       } else if (c == "\"" || c == "'") {
         s = s c
@@ -656,9 +684,12 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # outside it, so a quote there opens a new string and a /* there is a comment.
 # Only a backslash escaping the newline itself — at end of line, or before
 # a CR at end of line (the first half of the CRLF newline) — continues the
-# string across lines. `file` and `base` shape the reports for an
+# string across lines. A backslash outside a string escapes the next
+# character too (CSS Syntax 3 4.3.7): an escaped quote is an identifier
+# character, not a string opener, and an escaped /* does not open a
+# comment. `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c) {
+function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -716,6 +747,31 @@ function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, 
           s = s c
           esc_nl = 0
           line = substr(line, 2)
+        }
+      } else if (c == "\\") {
+        # Copy the escape whole — up to six hex digits plus one terminating
+        # whitespace, or a single character — so the escaped character is
+        # never re-read as a quote or a comment opener. A backslash at end
+        # of line escapes nothing in this line (a backslash-newline is not
+        # a valid escape), so the next line starts unescaped.
+        s = s c
+        line = substr(line, 2)
+        if (length(line) > 0) {
+          if (substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+            hexn = 0
+            while (hexn < 6 && length(line) > 0 && substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+              hexn++
+            }
+            if (length(line) > 0 && substr(line, 1, 1) ~ /[[:space:]]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+            }
+          } else {
+            s = s substr(line, 1, 1)
+            line = substr(line, 2)
+          }
         }
       } else if (c == "\"" || c == "'") {
         # A quote outside a comment opens a string.
@@ -915,7 +971,9 @@ function script_executes(has_type, type, has_nomodule,   v) {
 # quoted strings are skipped: a var() inside a "..." or '...' string is
 # string content, not a use, so content: "var(--ms-x)" does not name a
 # token. A backslash inside a string escapes the next character, so an
-# escaped quote does not end the string early. An unescaped newline (LF, CR,
+# escaped quote does not end the string early. A backslash outside a string
+# escapes the next character too: an escaped quote is an identifier
+# character, not a string opener. An unescaped newline (LF, CR,
 # or FF) ends the string as a bad-string token instead of continuing it, so
 # a var() on the next line is scanned again; only a backslash escaping the
 # newline itself continues the string. A string still open at the end of the
@@ -934,11 +992,32 @@ function script_executes(has_type, type, has_nomodule,   v) {
 # a CSS escape — is reported as TOKEN_UNREC instead of being skipped. `base`
 # is the file line of text's first character, so the reported line stays
 # file-absolute for excerpts (style blocks, style attributes).
-function scan_css(text, file, base, mode,   n, i, j, k, start, c, name, pos, vstart, p, q) {
+function scan_css(text, file, base, mode,   n, i, j, k, start, c, name, pos, vstart, p, q, run) {
   n = length(text)
   i = 1
   while (i <= n) {
     c = substr(text, i, 1)
+    # A backslash outside a string escapes the next character: an escaped
+    # quote is an identifier character, not a string opener, and an
+    # escaped /* is not a comment opener. The whole run of backslashes
+    # decides: an odd run leaves the last backslash escaping the next
+    # character, while an even run pairs them all off, so the quote after
+    # \\ is a real opener. Any other escape (hex or single character)
+    # reaches decode_ident below, which reads it as part of an
+    # identifier, so a hex escape that decodes to a quote never reaches
+    # the quote test either.
+    if (mode != "js" && c == "\\") {
+      j = i
+      while (j <= n && substr(text, j, 1) == "\\") j++
+      run = j - i
+      if (j <= n && (substr(text, j, 1) == "\"" || substr(text, j, 1) == "'" ||
+                     (substr(text, j, 1) == "/" && substr(text, j + 1, 1) == "*"))) {
+        # Odd run: skip the run and the escaped character. Even run:
+        # skip only the run, so the quote is re-read as a string opener.
+        i = (run % 2 == 1) ? j + 1 : j
+        continue
+      }
+    }
     # A quote opens a string in CSS text: skip to the matching closing
     # quote, honoring backslash escapes (a backslash skips the next
     # character, so an escaped quote does not close the string). An
