@@ -1215,9 +1215,10 @@ t("fails when a real undefined token follows a string naming an undefined token"
 
 t("fails when a real undefined token follows a multi-line string naming an undefined token", () => {
   const root = makeRepoCopy();
-  // Strings may span lines: the var() inside the multi-line string is
-  // ignored, and the real var() after the closing quote is still seen.
-  // (misospace/ui#54)
+  // An unescaped newline ends the first string as a bad-string token, so
+  // the var() on the next line and the real var() after the closing quote
+  // are both scanned, not swallowed into one multi-line string.
+  // (misospace/ui#54, #61 review)
   fs.appendFileSync(
     path.join(root, "design/primitives.css"),
     '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)\n    var(--ms-no-such-token)";\n  color: var(--ms-no-such-token-after-multiline);\n}\n'
@@ -1225,7 +1226,93 @@ t("fails when a real undefined token follows a multi-line string naming an undef
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
   assert.match(output, /FAIL: undefined tokens used:/);
+  // The next-line var() itself, not only the one after the closing quote:
+  // pinning both stops a fix that still swallows the next line passing.
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
   assert.match(output, /--ms-no-such-token-after-multiline \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails explicitly when a string is still open at end of file", () => {
+  const root = makeRepoCopy();
+  // No trailing newline: the string runs to end of text, not to a
+  // newline, so it is unterminated and reported (the trailing-newline
+  // element split() leaves must not be mistaken for a newline that
+  // already ended it).
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "never closed'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a string is never closed/
+  );
+});
+
+t("fails when an undefined token follows a bad-string terminated by a newline", () => {
+  const root = makeRepoCopy();
+  // The first "oops string ends at the newline, so the var() after it is
+  // a real use, not string content paired with the quote before "abc".
+  // (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "oops\n; color: var(--ms-missing); content: "abc"; x: "oops\n; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  // Both "oops strings end at a newline, so neither is unterminated.
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("passes when a backslash escapes the newline continuing a string past a var()", () => {
+  const root = makeRepoCopy();
+  // A backslash at end of line escapes the newline, so the string
+  // continues and both var() texts stay string content.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)\\\n    var(--ms-no-such-token)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails explicitly when a comment opens after a bad-string terminated by a form feed", () => {
+  const root = makeRepoCopy();
+  // FF is a newline too: the string ends there, so the /* after it
+  // opens a comment (never closed) instead of string content.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "oops\f  /* never closed\n  color: var(--ms-primary);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a \/\* comment is never closed/
+  );
+});
+
+t("fails explicitly when a comment opens after a bad-string terminated by a newline", () => {
+  const root = makeRepoCopy();
+  // The /* on the next line is a comment opener, not string content:
+  // the comment never closes, so the gate reports it instead of treating
+  // the rest of the file as one unterminated string.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "oops\n  /* never closed\n  color: var(--ms-primary);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a \/\* comment is never closed/
+  );
 });
 
 t("passes a clean repo", () => {
