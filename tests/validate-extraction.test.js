@@ -1173,6 +1173,61 @@ t("passes when a non-ASCII ms-* class is defined and used", () => {
   assert.equal(status, 0, output);
 });
 
+t("passes when a var() inside a quoted CSS string names an undefined token", () => {
+  const root = makeRepoCopy();
+  // A var() inside a "..." or '...' string is string content, not a use:
+  // the gate must not report the undefined name. (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)";\n  content: \'var(--ms-no-such-token)\';\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an escaped quote inside a string precedes a var() in the string", () => {
+  const root = makeRepoCopy();
+  // An escaped quote does not close the string, so the var() text after it
+  // is still string content. (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "a \\" var(--ms-no-such-token)";\n  content: \'a \\\' var(--ms-no-such-token)\';\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a real undefined token follows a string naming an undefined token", () => {
+  const root = makeRepoCopy();
+  // The string use is ignored, but skipping the string must not swallow
+  // the real var() after it. The real use carries a distinct name so the
+  // verdict proves the real use, not the string, was detected.
+  // (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)";\n  color: var(--ms-no-such-token-after-string);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token-after-string \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when a real undefined token follows a multi-line string naming an undefined token", () => {
+  const root = makeRepoCopy();
+  // Strings may span lines: the var() inside the multi-line string is
+  // ignored, and the real var() after the closing quote is still seen.
+  // (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)\n    var(--ms-no-such-token)";\n  color: var(--ms-no-such-token-after-multiline);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token-after-multiline \(design\/primitives\.css:\d+\)/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);

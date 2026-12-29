@@ -835,11 +835,20 @@ function script_executes(has_type, type, has_nomodule,   v) {
 }
 
 # Scan css text for var() references. Every --ms-* name is recorded as a use;
-# useloc[] keeps the first site as "<file>:<line>". The function name is read
-# the way a browser reads it: an identifier decoded from CSS escapes, matched
+# useloc[] keeps the first site as "<file>:<line>". In CSS text ("css" mode)
+# quoted strings are skipped: a var() inside a "..." or '...' string is
+# string content, not a use, so content: "var(--ms-x)" does not name a
+# token. A backslash inside a string escapes the next character, so an
+# escaped quote does not end the string early, and a string may span lines;
+# an unterminated string runs to the end of the text and emits no verdict,
+# as strip_css_comments already reports it as TOKEN_UNREC before this scan
+# runs. In JS text ("js" mode: a design .js file or an inline script) strings
+# are not skipped, as their content can carry CSS the browser applies. The
+# function name is read the way a browser reads it: an identifier decoded
+# from CSS escapes, matched
 # ASCII case-insensitively against "var" (a browser calls var() for VAR( and
 # v\61r( alike — web-platform-tests variable-reference-20 is a match test),
-# followed by a literal "("). The argument name carries non-ASCII bytes too —
+# followed by a literal "(". The argument name carries non-ASCII bytes too —
 # a browser reads them as identifier characters — so it is never truncated
 # mid-identifier: var(--ms-primaryé) names --ms-primaryé, not the defined
 # --ms-primary followed by junk. A var() the scan cannot extract a name from —
@@ -847,11 +856,26 @@ function script_executes(has_type, type, has_nomodule,   v) {
 # a CSS escape — is reported as TOKEN_UNREC instead of being skipped. `base`
 # is the file line of text's first character, so the reported line stays
 # file-absolute for excerpts (style blocks, style attributes).
-function scan_css(text, file, base,   n, i, j, k, start, c, name, pos, vstart, p) {
+function scan_css(text, file, base, mode,   n, i, j, k, start, c, name, pos, vstart, p, q) {
   n = length(text)
   i = 1
   while (i <= n) {
     c = substr(text, i, 1)
+    # A quote opens a string in CSS text: skip to the matching closing
+    # quote, honoring backslash escapes (a backslash skips the next
+    # character, so an escaped quote does not close the string). An
+    # unterminated string runs to the end of the text. JS text is not
+    # skipped, as a JS string can carry CSS.
+    if (mode != "js" && (c == "\"" || c == "'")) {
+      q = c
+      i++
+      while (i <= n) {
+        if (substr(text, i, 1) == "\\") { i += 2; continue }
+        if (substr(text, i, 1) == q) { i++; break }
+        i++
+      }
+      continue
+    }
     # Only an identifier start can begin a spelling of var( — a digit, a
     # parenthesis, or any other character cannot, and a browser never reads
     # var() there.
@@ -972,13 +996,13 @@ BEGIN {
       cssfile[ncss] = f
       csscontent[ncss] = content
     } else {
-      scan_css(strip_css_comments(content, f, 1), f, 1)
+      scan_css(strip_css_comments(content, f, 1), f, 1, "js")
     }
   }
 
   # Uses in every discovered CSS file. Comments are not uses.
   for (ci = 1; ci <= ncss; ci++)
-    scan_css(strip_css_comments(csscontent[ci], cssfile[ci], 1), cssfile[ci], 1)
+    scan_css(strip_css_comments(csscontent[ci], cssfile[ci], 1), cssfile[ci], 1, "css")
 
   # The reference page: HTML comments stripped, then walked tag by tag.
   html = strip_html_comments(readfile(page))
@@ -1172,7 +1196,7 @@ BEGIN {
         }
         # The var() uses count.
         sbase = (ATTR_VPOS[k] > 0) ? line_of(html, tagbase + ATTR_VPOS[k] - 1) : line_of(html, i)
-        scan_css(strip_css_comments(ATTR_VAL[k], page, sbase), page, sbase)
+        scan_css(strip_css_comments(ATTR_VAL[k], page, sbase), page, sbase, "css")
       } else if (lname == "link" && an == "rel") {
         if (!tag_rel_seen) { tag_rel = ATTR_VAL[k]; tag_rel_seen = 1 }
       } else if (lname == "link" && an == "href") {
@@ -1264,7 +1288,7 @@ BEGIN {
       if (lname == "script" && !has_src &&
           script_executes(has_type, tag_type, has_nomodule)) {
         sbase = line_of(html, j)
-        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase)
+        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase, "js")
       }
       i = cpos + gt
       continue
@@ -1296,7 +1320,7 @@ BEGIN {
         break
       }
       sbase = line_of(html, j)
-      scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase)
+      scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase, "css")
       i = cpos + gt
       continue
     }
