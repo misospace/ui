@@ -1280,6 +1280,36 @@ t("passes when a backslash escapes the newline continuing a string past a var()"
   assert.equal(status, 0, output);
 });
 
+t("fails when an escaped form feed before a line feed ends the string", () => {
+  const root = makeRepoCopy();
+  // An escaped FF is one newline, so the LF after it is a second,
+  // unescaped newline: the string ends there. The /* on the next line
+  // is a comment and the var() after it is a real use, not string
+  // content paired with the quote before "x". (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "a\\\f\n/* " */ color: var(--ms-missing); content: "x"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("passes when a backslash escapes the CR of a CRLF continuing a string", () => {
+  const root = makeRepoCopy();
+  // A backslash before CR escapes the whole CRLF newline, so the
+  // string continues and both var() texts stay string content.
+  // (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "var(--ms-no-such-token)\\\r\n var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails explicitly when a comment opens after a bad-string terminated by a form feed", () => {
   const root = makeRepoCopy();
   // FF is a newline too: the string ends there, so the /* after it

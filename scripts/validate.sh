@@ -116,7 +116,8 @@ function lineof(css, pos,   tmp, c) {
 # the shipped CSS would open a comment and hide every selector after it. An
 # unescaped newline ends a string (a bad-string token): the next line starts
 # outside it, so a /* there is a comment again. Only a backslash escaping the
-# newline itself — at end of line, or before a CR or FF — continues the string.
+# newline itself — at end of line, or before a CR at end of line (the
+# first half of the CRLF newline) — continues the string across lines.
 function strip_comments(css,   out, n, lines, i, last, line, s, d, in_c, in_s, esc, esc_nl, c) {
   n = split(css, lines, "\n")
   out = ""
@@ -145,7 +146,11 @@ function strip_comments(css,   out, n, lines, i, last, line, s, d, in_c, in_s, e
         if (esc) {
           s = s c
           esc = 0
-          esc_nl = (c == "\r" || c == "\f")
+          # Only an escaped CR at end of line keeps the string open:
+          # it is the first half of the CRLF newline the \n separator
+          # completes. An escaped FF is its own newline, so the \n
+          # after it is a second, unescaped newline that ends it.
+          esc_nl = (c == "\r")
           line = substr(line, 2)
         } else if (c == "\r" || c == "\f") {
           # A CR or FF inside a split line is a newline too: unescaped,
@@ -186,7 +191,8 @@ function strip_comments(css,   out, n, lines, i, last, line, s, d, in_c, in_s, e
     # unterminated (fail closed — callers reconstruct every line with
     # a trailing \n, so that newline cannot be told from a real one).
     # The line's newline ends an open string unless a backslash escaped
-    # that newline (esc, or a CR/FF escaped just above): an unescaped
+    # that newline (esc, or a CR escaped just above — an escaped FF is
+    # its own newline, so the \n after it ends the string): an unescaped
     # newline is a bad-string token, not a continuation.
     if (i < last) {
       if (in_s != "" && !esc && !esc_nl) in_s = ""
@@ -649,7 +655,8 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # string (a bad-string token) instead of continuing it: the next line starts
 # outside it, so a quote there opens a new string and a /* there is a comment.
 # Only a backslash escaping the newline itself — at end of line, or before
-# a CR or FF — continues the string. `file` and `base` shape the reports for an
+# a CR at end of line (the first half of the CRLF newline) — continues the
+# string across lines. `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
 function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c) {
   n = split(css, lines, "\n")
@@ -682,7 +689,11 @@ function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, 
         if (esc) {
           s = s c
           esc = 0
-          esc_nl = (c == "\r" || c == "\f")
+          # Only an escaped CR at end of line keeps the string open:
+          # it is the first half of the CRLF newline the \n separator
+          # completes. An escaped FF is its own newline, so the \n
+          # after it is a second, unescaped newline that ends it.
+          esc_nl = (c == "\r")
           line = substr(line, 2)
         } else if (c == "\r" || c == "\f") {
           # A CR or FF inside a split line is a newline too: unescaped,
@@ -727,7 +738,8 @@ function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, 
     # unterminated (fail closed — callers reconstruct every line with
     # a trailing \n, so that newline cannot be told from a real one).
     # The line's newline ends an open string unless a backslash escaped
-    # that newline (esc, or a CR/FF escaped just above): an unescaped
+    # that newline (esc, or a CR escaped just above — an escaped FF is
+    # its own newline, so the \n after it ends the string): an unescaped
     # newline is a bad-string token, not a continuation, so it earns no
     # unterminated-string verdict below — only a string still open at
     # end of text does.
