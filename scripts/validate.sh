@@ -1171,7 +1171,7 @@ BEGIN {
   # non-ASCII byte is an identifier character the way a browser reads one,
   # so the name class carries it too: a defined --ms-primaryé resolves the
   # use of that exact name, and only that name.
-  tokdef = readfile(tokens)
+  tokdef = strip_css_comments(readfile(tokens), tokens, 1, "css")
   nt = split(tokdef, tlines, "\n")
   for (i = 1; i <= nt; i++) {
     if (match(tlines[i], /^[[:space:]]*--ms-([A-Za-z0-9_-]|[^\000-\177])+:/)) {
@@ -1557,6 +1557,11 @@ has_disabled = 0
     f = cssfile[ci]
     cc = strip_css_comments(csscontent[ci], cssfile[ci], 1, "css")
     while (match(cc, /\.ms-([A-Za-z0-9_-]|[^\000-\177])+/)) {
+      # A match inside a quoted value (content: ".ms-x") or a
+      # parenthesized value is not a selector: only a .ms- name
+      # that starts a selector counts as a definition.
+      pre = (RSTART > 1) ? substr(cc, RSTART - 1, 1) : ""
+      if (pre == "\"" || pre == "'" || pre == "(") { cc = substr(cc, RSTART + RLENGTH); continue }
       nm = substr(cc, RSTART + 1, RLENGTH - 1)
       classdef[nm] = 1
       classowner[nm SUBSEP f] = 1

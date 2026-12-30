@@ -1601,6 +1601,50 @@ t("fails when a class is defined only inside a CSS comment", () => {
   assert.match(output, /ms-comment-only \(reference\/index\.html:\d+\)/);
 });
 
+t("fails when a class appears only inside a quoted CSS declaration value", () => {
+  const root = makeRepoCopy();
+  // A .ms-* name inside a string is not a selector: the class used on
+  // the page has no rule and must fail check 7. (misospace/ui#53 review
+  // finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    '.ms-btn { content: ".ms-string-only"; }\n.ms-btn {'
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-string-only"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-string-only \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when a token is defined only inside a CSS comment in tokens.css", () => {
+  const root = makeRepoCopy();
+  // A declaration inside a multi-line comment is not a definition: a
+  // var() use of the name must fail check 6. (misospace/ui#53 review
+  // finding.)
+  mutate(
+    root,
+    "design/tokens.css",
+    ":root {",
+    "/*\n--ms-comment-only: #000;\n*/\n:root {"
+  );
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    ".ms-comment-token { color: var(--ms-comment-only); }\n.ms-btn {"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-comment-only \(design\/primitives\.css:\d+\)/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
