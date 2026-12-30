@@ -750,16 +750,19 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # shifted on every word flush, holds that word when `await` itself has
 # been flushed to prev_word. A pending `class` (class_pending, with
 # class_decl for a statement-position declaration, not a property
-# `obj.class`, and class_pdepth for the paren depth at which the
-# `class` word was seen) is recorded wherever a `class` word is flushed
-# or met, and
-# a `{` at the recorded class_pdepth while one is pending is a block for a declaration
-# and an object for a class expression, so a `}` after a heritage call
-# such as `class X extends factory() {}` is a block close, not a value;
-# a `{` inside a heritage call at a different pdepth does not consume
-# the outer pending class. A nested `class` before the outer body opens
+# `obj.class`, and class_pdepth/class_brdepth for the paren and bracket
+# depths at which the `class` word was seen) is recorded wherever a
+# `class` word is flushed or met, and
+# a `{` at the recorded class_pdepth and class_brdepth while one is
+# pending is a block for a declaration and an object for a class
+# expression, so a `}` after a heritage call such as
+# `class X extends factory() {}` is a block close, not a value; a `{`
+# inside a heritage call at a different pdepth, or inside a computed
+# member expression (`class X extends bases[{}] {}`, where [ and ] do
+# not move pdepth but do move brdepth), does not consume the outer
+# pending class. A nested `class` before the outer body opens
 # saves the outer pending class on a small stack
-# (cstack/cstack_pdepth/cdepth), restored when the pending class is
+# (cstack/cstack_pdepth/cstack_brdepth/cdepth), restored when the pending class is
 # consumed. A `case` word, or a `default` word inside a block brace (a
 # switch body, not an object literal or top-level `export default`),
 # sets case_pending and records case_pdepth/case_bdepth at the word;
@@ -776,7 +779,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # significant token.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, cstack, cstack_pdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -793,6 +796,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   dot_pending = 0
   pdepth = 0
   bdepth = 0
+  brdepth = 0
   prev_adj = ""
   dot_run = 0
   prev_control_close = 0
@@ -804,6 +808,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   class_pending = 0
   class_decl = 0
   class_pdepth = 0
+  class_brdepth = 0
   cdepth = 0
   case_pending = 0
   case_colon = 0
@@ -1040,10 +1045,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
                 cdepth++
                 cstack[cdepth] = class_decl
                 cstack_pdepth[cdepth] = class_pdepth
+                cstack_brdepth[cdepth] = class_brdepth
               }
               class_pending = 1
               class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
               class_pdepth = pdepth
+              class_brdepth = brdepth
             }
             case_colon = 0
             prev_prev_word = prev_word
@@ -1072,10 +1079,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               cdepth++
               cstack[cdepth] = class_decl
               cstack_pdepth[cdepth] = class_pdepth
+              cstack_brdepth[cdepth] = class_brdepth
             }
             class_pending = 1
             class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
             class_pdepth = pdepth
+            class_brdepth = brdepth
           }
           case_colon = 0
           pdepth++
@@ -1105,18 +1114,21 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           case_colon = 0
           bdepth++
-          # A pending class body at the pdepth recorded for it is a
-          # block for a class declaration and an object for a class
-          # expression, even after a heritage call
+          # A pending class body at the pdepth and bracket depth
+          # recorded for it is a block for a class declaration and an
+          # object for a class expression, even after a heritage call
           # (class X extends factory() {}). A { at a different pdepth
-          # (the body of a nested class inside factory(...)) does not
-          # consume the outer pending class.
-          if (class_pending && pdepth == class_pdepth) {
+          # (the body of a nested class inside factory(...)) or inside
+          # a computed member expression (class X extends bases[{}] {},
+          # where [ and ] do not move pdepth) does not consume the outer
+          # pending class.
+          if (class_pending && pdepth == class_pdepth && brdepth == class_brdepth) {
             bstack[bdepth] = class_decl ? "block" : "object"
             class_pending = 0
             if (cdepth > 0) {
               class_decl = cstack[cdepth]
               class_pdepth = cstack_pdepth[cdepth]
+              class_brdepth = cstack_brdepth[cdepth]
               cdepth--
               class_pending = 1
             }
@@ -1165,6 +1177,13 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_sig = c
           prev_adj = c
         } else {
+          # Bracket depth: [ and ] never move pdepth, but a { inside a
+          # computed member expression (class X extends bases[{}] {}) sits
+          # at the class's recorded pdepth and must not consume the pending
+          # class body; the body brace is the one at the recorded bracket
+          # depth as well.
+          if (c == "[") brdepth++
+          else if (c == "]") brdepth--
           if (cur_word == "function") {
             func_kw = 1
             func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
@@ -1175,10 +1194,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               cdepth++
               cstack[cdepth] = class_decl
               cstack_pdepth[cdepth] = class_pdepth
+              cstack_brdepth[cdepth] = class_brdepth
             }
             class_pending = 1
             class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
             class_pdepth = pdepth
+            class_brdepth = brdepth
           }
           case_colon = 0
           cur_word = ""
@@ -1269,10 +1290,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           cdepth++
           cstack[cdepth] = class_decl
           cstack_pdepth[cdepth] = class_pdepth
+          cstack_brdepth[cdepth] = class_brdepth
         }
         class_pending = 1
         class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
         class_pdepth = pdepth
+        class_brdepth = brdepth
       }
       case_colon = 0
       prev_prev_word = prev_word
@@ -1300,10 +1323,18 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # case, new, ...) take an operand on the next line, so prev_word
     # must survive the line end for the / or { decision there
     # (if (x) typeof\n/[//]/ is a regex, not division).
-    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield" || prev_word == "debugger" || prev_word == "break" || prev_word == "continue") {
+    # A break or continue label is on the same line as its keyword,
+    # so at the line end prev_word holds the label and prev_prev_word
+    # the keyword (bc_label): the statement still ends at the line
+    # boundary and the next line starts at statement position. A label
+    # is a plain identifier, never a property name, so word_dot does
+    # not apply to this case and the prev_sig reset is not guarded by
+    # it (invalid input such as continue obj.x fails closed).
+    bc_label = (prev_word != "" && (prev_prev_word == "break" || prev_prev_word == "continue")) ? 1 : 0
+    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield" || prev_word == "debugger" || prev_word == "break" || prev_word == "continue" || bc_label) {
       prev_word = ""
       prev_prev_word = ""
-      if (!word_dot) {
+      if (!word_dot || bc_label) {
         prev_sig = ""
         prev_control_close = 0
         last_paren_control = 0
