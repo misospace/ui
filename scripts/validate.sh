@@ -1555,7 +1555,7 @@ has_disabled = 0
   # too, the way the token read does.
   for (ci = 1; ci <= ncss; ci++) {
     f = cssfile[ci]
-    cc = csscontent[ci]
+    cc = strip_css_comments(csscontent[ci], cssfile[ci], 1, "css")
     while (match(cc, /\.ms-([A-Za-z0-9_-]|[^\000-\177])+/)) {
       nm = substr(cc, RSTART + 1, RLENGTH - 1)
       classdef[nm] = 1

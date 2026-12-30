@@ -1580,6 +1580,27 @@ t("fails when a stylesheet link's rel is preceded by an equals sign", () => {
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when a class is defined only inside a CSS comment", () => {
+  const root = makeRepoCopy();
+  // A selector that appears only in a comment is not a definition: the
+  // class used on the page has no rule and must fail check 7. (misospace/
+  // ui#53 review finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    "/* .ms-comment-only { color: red; } */\n.ms-btn {"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-comment-only"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-comment-only \(reference\/index\.html:\d+\)/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
