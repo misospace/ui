@@ -1414,7 +1414,8 @@ has_disabled = 0
         if (!has_href) { tag_href = ATTR_VAL[k]; has_href = 1 }
       } else if (lname == "link" && an == "media") {
         if (!has_media) { tag_media = ATTR_VAL[k]; has_media = 1 }
-} else if (lname == "link" && an == "disabled") { has_disabled = 1 }
+      } else if (lname == "link" && an == "disabled") {
+        has_disabled = 1
       } else if (lname == "script" && an == "src") {
         if (!has_src) { tag_src = ATTR_VAL[k]; has_src = 1 }
       } else if (lname == "script" && an == "type") {
