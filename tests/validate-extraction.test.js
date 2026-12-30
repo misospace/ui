@@ -1173,6 +1173,314 @@ t("passes when a non-ASCII ms-* class is defined and used", () => {
   assert.equal(status, 0, output);
 });
 
+t("passes when a var() inside a quoted CSS string names an undefined token", () => {
+  const root = makeRepoCopy();
+  // A var() inside a "..." or '...' string is string content, not a use:
+  // the gate must not report the undefined name. (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)";\n  content: \'var(--ms-no-such-token)\';\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an escaped quote inside a string precedes a var() in the string", () => {
+  const root = makeRepoCopy();
+  // An escaped quote does not close the string, so the var() text after it
+  // is still string content. (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "a \\" var(--ms-no-such-token)";\n  content: \'a \\\' var(--ms-no-such-token)\';\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a real undefined token follows a string naming an undefined token", () => {
+  const root = makeRepoCopy();
+  // The string use is ignored, but skipping the string must not swallow
+  // the real var() after it. The real use carries a distinct name so the
+  // verdict proves the real use, not the string, was detected.
+  // (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)";\n  color: var(--ms-no-such-token-after-string);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token-after-string \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when a real undefined token follows a multi-line string naming an undefined token", () => {
+  const root = makeRepoCopy();
+  // An unescaped newline ends the first string as a bad-string token, so
+  // the var() on the next line and the real var() after the closing quote
+  // are both scanned, not swallowed into one multi-line string.
+  // (misospace/ui#54, #61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)\n    var(--ms-no-such-token)";\n  color: var(--ms-no-such-token-after-multiline);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  // The next-line var() itself, not only the one after the closing quote:
+  // pinning both stops a fix that still swallows the next line passing.
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+  assert.match(output, /--ms-no-such-token-after-multiline \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails explicitly when a string is still open at end of file", () => {
+  const root = makeRepoCopy();
+  // No trailing newline: the string runs to end of text, not to a
+  // newline, so it is unterminated and reported (the trailing-newline
+  // element split() leaves must not be mistaken for a newline that
+  // already ended it).
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "never closed'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a string is never closed/
+  );
+});
+
+t("fails when an undefined token follows a bad-string terminated by a newline", () => {
+  const root = makeRepoCopy();
+  // The first "oops string ends at the newline, so the var() after it is
+  // a real use, not string content paired with the quote before "abc".
+  // (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "oops\n; color: var(--ms-missing); content: "abc"; x: "oops\n; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  // Both "oops strings end at a newline, so neither is unterminated.
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("passes when a backslash escapes the newline continuing a string past a var()", () => {
+  const root = makeRepoCopy();
+  // A backslash at end of line escapes the newline, so the string
+  // continues and both var() texts stay string content.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)\\\n    var(--ms-no-such-token)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an escaped form feed before a line feed ends the string", () => {
+  const root = makeRepoCopy();
+  // An escaped FF is one newline, so the LF after it is a second,
+  // unescaped newline: the string ends there. The /* on the next line
+  // is a comment and the var() after it is a real use, not string
+  // content paired with the quote before "x". (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "a\\\f\n/* " */ color: var(--ms-missing); content: "x"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("passes when a backslash escapes the CR of a CRLF continuing a string", () => {
+  const root = makeRepoCopy();
+  // A backslash before CR escapes the whole CRLF newline, so the
+  // string continues and both var() texts stay string content.
+  // (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "var(--ms-no-such-token)\\\r\n var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails explicitly when a comment opens after a bad-string terminated by a form feed", () => {
+  const root = makeRepoCopy();
+  // FF is a newline too: the string ends there, so the /* after it
+  // opens a comment (never closed) instead of string content.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "oops\f  /* never closed\n  color: var(--ms-primary);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a \/\* comment is never closed/
+  );
+});
+
+t("fails explicitly when a comment opens after a bad-string terminated by a newline", () => {
+  const root = makeRepoCopy();
+  // The /* on the next line is a comment opener, not string content:
+  // the comment never closes, so the gate reports it instead of treating
+  // the rest of the file as one unterminated string.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "oops\n  /* never closed\n  color: var(--ms-primary);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a \/\* comment is never closed/
+  );
+});
+
+t("fails when an undefined token follows an escaped double quote in a custom-property name", () => {
+  const root = makeRepoCopy();
+  // \" is an escaped quote: part of the custom-property name, not a string
+  // opener. Pairing the two escaped quotes as a string swallowed the real
+  // var() between them. (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { --ms-foo\\": var(--ms-missing); --ms-bar\\": 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("fails when an undefined token follows an escaped single quote in a custom-property name", () => {
+  const root = makeRepoCopy();
+  // Same class as the double-quote case, for the single-quote string form.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-x { --ms-foo\\': var(--ms-missing); --ms-bar\\': 1; }\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("fails when an undefined token follows an escaped quote after a digit", () => {
+  const root = makeRepoCopy();
+  // 9\" is a dimension-like token: the backslash escapes the quote, so it
+  // is not a string opener. The scan reached the quote after skipping the
+  // backslash as a mid-identifier continuation and paired the two quotes.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { 9\\": var(--ms-missing); 9\\": 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("fails when an undefined token follows an escaped comment opener in a custom-property name", () => {
+  const root = makeRepoCopy();
+  // \/* is an escaped slash plus a star, not a comment opener: the stripper
+  // read it as /* and reported an unclosed comment instead of scanning the
+  // real var().
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { --ms-foo\\/*: var(--ms-missing); }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a \/\* comment is never closed/);
+});
+
+t("passes when a doubled backslash before a quote opens a real string", () => {
+  const root = makeRepoCopy();
+  // \\ is an escaped backslash, so the quote after it is a real string
+  // opener: the var() text inside the string is string content, not a use.
+  // A scan that skips the second backslash as escaping the quote reports
+  // a false missing token. (misospace/ui#61 review, reviewer finding)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { 9\\\\": var(--ms-missing); 9\\\\": 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a hex escape for a quote in a custom-property name", () => {
+  const root = makeRepoCopy();
+  // \22 decodes to a quote but carries no literal quote character, so it
+  // is part of the name and the var() after it is a real use.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { --ms-foo\\22: var(--ms-missing); --ms-bar\\22: 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when a var() function name is split by a hex escape and its terminating space", () => {
+  const root = makeRepoCopy();
+  // \76 followed by its terminating space decodes to v, so \76 ar( is a
+  // var() call: the backslash handling must not consume the escape and
+  // then read only the remaining ar( as the identifier.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: \\76 ar(--ms-missing);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+});
+
+t("passes when an escaped quote in a custom-property name precedes a defined token", () => {
+  const root = makeRepoCopy();
+  // The escape handling must not raise a false verdict: the names stay
+  // --ms- prefixed once decoded and the var() names a defined token.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { --ms-foo\\": color: var(--ms-primary); --ms-bar\\": 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows an escaped quote in a style element", () => {
+  const root = makeRepoCopy();
+  // Style-element content runs through the same strip_css_comments and
+  // scan_css pair as design CSS, so the escaped quote there is not a
+  // string opener either. (misospace/ui#61 review)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <style>.demo-extraction { 9\\": var(--ms-missing); 9\\": 1; }</style>\n'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(reference\/index\.html:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);

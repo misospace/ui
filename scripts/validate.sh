@@ -113,13 +113,25 @@ function lineof(css, pos,   tmp, c) {
 # Strings are preserved, as in strip_css_comments: a /* or */ inside a "..."
 # or '...' string is string content, not a comment delimiter, and a backslash
 # inside a string escapes the next character. Without this, content: "/*" in
-# the shipped CSS would open a comment and hide every selector after it.
-function strip_comments(css,   out, n, lines, i, line, s, d, in_c, in_s, esc, c) {
+# the shipped CSS would open a comment and hide every selector after it. An
+# unescaped newline ends a string (a bad-string token): the next line starts
+# outside it, so a /* there is a comment again. Only a backslash escaping the
+# newline itself — at end of line, or before a CR at end of line (the
+# first half of the CRLF newline) — continues the string across lines. A
+# backslash outside a string escapes the next character too (CSS Syntax 3
+# 4.3.7): an escaped quote is an identifier character, not a string opener,
+# and an escaped /* does not open a comment.
+function strip_comments(css,   out, n, lines, i, last, line, s, d, in_c, in_s, esc, esc_nl, c, hexn) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
   in_s = ""
   esc = 0
+  esc_nl = 0
+  # The last real line: split() leaves an empty final element for a
+  # trailing newline, which is not a line of its own.
+  last = n
+  if (last > 0 && lines[last] == "") last--
   for (i = 1; i <= n; i++) {
     line = lines[i]
     s = ""
@@ -137,18 +149,58 @@ function strip_comments(css,   out, n, lines, i, line, s, d, in_c, in_s, esc, c)
         if (esc) {
           s = s c
           esc = 0
+          # Only an escaped CR at end of line keeps the string open:
+          # it is the first half of the CRLF newline the \n separator
+          # completes. An escaped FF is its own newline, so the \n
+          # after it is a second, unescaped newline that ends it.
+          esc_nl = (c == "\r")
+          line = substr(line, 2)
+        } else if (c == "\r" || c == "\f") {
+          # A CR or FF inside a split line is a newline too: unescaped,
+          # it ends the string here, as the \n separator below does.
+          s = s c
+          in_s = ""
+          esc_nl = 0
           line = substr(line, 2)
         } else if (c == "\\") {
           s = s c
           esc = 1
+          esc_nl = 0
           line = substr(line, 2)
         } else if (c == in_s) {
           s = s c
           in_s = ""
+          esc_nl = 0
           line = substr(line, 2)
         } else {
           s = s c
+          esc_nl = 0
           line = substr(line, 2)
+        }
+      } else if (c == "\\") {
+        # Copy the escape whole — up to six hex digits plus one terminating
+        # whitespace, or a single character — so the escaped character is
+        # never re-read as a quote or a comment opener. A backslash at end
+        # of line escapes nothing in this line (a backslash-newline is not
+        # a valid escape), so the next line starts unescaped.
+        s = s c
+        line = substr(line, 2)
+        if (length(line) > 0) {
+          if (substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+            hexn = 0
+            while (hexn < 6 && length(line) > 0 && substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+              hexn++
+            }
+            if (length(line) > 0 && substr(line, 1, 1) ~ /[[:space:]]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+            }
+          } else {
+            s = s substr(line, 1, 1)
+            line = substr(line, 2)
+          }
         }
       } else if (c == "\"" || c == "'") {
         s = s c
@@ -161,6 +213,19 @@ function strip_comments(css,   out, n, lines, i, line, s, d, in_c, in_s, esc, c)
         s = s c
         line = substr(line, 2)
       }
+    }
+    # Only a line before the last real line has a following line to
+    # end a string at: a string still open on the last real line is
+    # unterminated (fail closed — callers reconstruct every line with
+    # a trailing \n, so that newline cannot be told from a real one).
+    # The line's newline ends an open string unless a backslash escaped
+    # that newline (esc, or a CR escaped just above — an escaped FF is
+    # its own newline, so the \n after it ends the string): an unescaped
+    # newline is a bad-string token, not a continuation.
+    if (i < last) {
+      if (in_s != "" && !esc && !esc_nl) in_s = ""
+      esc = 0
+      esc_nl = 0
     }
     out = out s "\n"
   }
@@ -614,15 +679,27 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # Strings are preserved: a /* or */ inside a "..." or '...' string is string
 # content, not a comment delimiter, so content: "/*" does not open a comment
 # and swallow the rest of the rule (and the var() uses in it). A backslash
-# inside a string escapes the next character, and a string may continue on the
-# next line. `file` and `base` shape the reports for an unterminated comment or
-# string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base,   out, n, lines, i, line, s, d, in_c, cstart, in_s, sstart, esc, c) {
+# inside a string escapes the next character. An unescaped newline ends a
+# string (a bad-string token) instead of continuing it: the next line starts
+# outside it, so a quote there opens a new string and a /* there is a comment.
+# Only a backslash escaping the newline itself — at end of line, or before
+# a CR at end of line (the first half of the CRLF newline) — continues the
+# string across lines. A backslash outside a string escapes the next
+# character too (CSS Syntax 3 4.3.7): an escaped quote is an identifier
+# character, not a string opener, and an escaped /* does not open a
+# comment. `file` and `base` shape the reports for an
+# unterminated comment or string; the text's first line is file line `base`.
+function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
   in_s = ""
   esc = 0
+  esc_nl = 0
+  # The last real line: split() leaves an empty final element for a
+  # trailing newline, which is not a line of its own.
+  last = n
+  if (last > 0 && lines[last] == "") last--
   for (i = 1; i <= n; i++) {
     line = lines[i]
     s = ""
@@ -643,18 +720,58 @@ function strip_css_comments(css, file, base,   out, n, lines, i, line, s, d, in_
         if (esc) {
           s = s c
           esc = 0
+          # Only an escaped CR at end of line keeps the string open:
+          # it is the first half of the CRLF newline the \n separator
+          # completes. An escaped FF is its own newline, so the \n
+          # after it is a second, unescaped newline that ends it.
+          esc_nl = (c == "\r")
+          line = substr(line, 2)
+        } else if (c == "\r" || c == "\f") {
+          # A CR or FF inside a split line is a newline too: unescaped,
+          # it ends the string here, as the \n separator below does.
+          s = s c
+          in_s = ""
+          esc_nl = 0
           line = substr(line, 2)
         } else if (c == "\\") {
           s = s c
           esc = 1
+          esc_nl = 0
           line = substr(line, 2)
         } else if (c == in_s) {
           s = s c
           in_s = ""
+          esc_nl = 0
           line = substr(line, 2)
         } else {
           s = s c
+          esc_nl = 0
           line = substr(line, 2)
+        }
+      } else if (c == "\\") {
+        # Copy the escape whole — up to six hex digits plus one terminating
+        # whitespace, or a single character — so the escaped character is
+        # never re-read as a quote or a comment opener. A backslash at end
+        # of line escapes nothing in this line (a backslash-newline is not
+        # a valid escape), so the next line starts unescaped.
+        s = s c
+        line = substr(line, 2)
+        if (length(line) > 0) {
+          if (substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+            hexn = 0
+            while (hexn < 6 && length(line) > 0 && substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+              hexn++
+            }
+            if (length(line) > 0 && substr(line, 1, 1) ~ /[[:space:]]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+            }
+          } else {
+            s = s substr(line, 1, 1)
+            line = substr(line, 2)
+          }
         }
       } else if (c == "\"" || c == "'") {
         # A quote outside a comment opens a string.
@@ -671,6 +788,21 @@ function strip_css_comments(css, file, base,   out, n, lines, i, line, s, d, in_
         s = s c
         line = substr(line, 2)
       }
+    }
+    # Only a line before the last real line has a following line to
+    # end a string at: a string still open on the last real line is
+    # unterminated (fail closed — callers reconstruct every line with
+    # a trailing \n, so that newline cannot be told from a real one).
+    # The line's newline ends an open string unless a backslash escaped
+    # that newline (esc, or a CR escaped just above — an escaped FF is
+    # its own newline, so the \n after it ends the string): an unescaped
+    # newline is a bad-string token, not a continuation, so it earns no
+    # unterminated-string verdict below — only a string still open at
+    # end of text does.
+    if (i < last) {
+      if (in_s != "" && !esc && !esc_nl) in_s = ""
+      esc = 0
+      esc_nl = 0
     }
     out = out s "\n"
   }
@@ -835,11 +967,24 @@ function script_executes(has_type, type, has_nomodule,   v) {
 }
 
 # Scan css text for var() references. Every --ms-* name is recorded as a use;
-# useloc[] keeps the first site as "<file>:<line>". The function name is read
-# the way a browser reads it: an identifier decoded from CSS escapes, matched
+# useloc[] keeps the first site as "<file>:<line>". In CSS text ("css" mode)
+# quoted strings are skipped: a var() inside a "..." or '...' string is
+# string content, not a use, so content: "var(--ms-x)" does not name a
+# token. A backslash inside a string escapes the next character, so an
+# escaped quote does not end the string early. A backslash outside a string
+# escapes the next character too: an escaped quote is an identifier
+# character, not a string opener. An unescaped newline (LF, CR,
+# or FF) ends the string as a bad-string token instead of continuing it, so
+# a var() on the next line is scanned again; only a backslash escaping the
+# newline itself continues the string. A string still open at the end of the
+# text runs to the end and emits no verdict, as strip_css_comments already
+# reports it as TOKEN_UNREC before this scan runs. In JS text ("js" mode: a design .js file or an inline script) strings
+# are not skipped, as their content can carry CSS the browser applies. The
+# function name is read the way a browser reads it: an identifier decoded
+# from CSS escapes, matched
 # ASCII case-insensitively against "var" (a browser calls var() for VAR( and
 # v\61r( alike — web-platform-tests variable-reference-20 is a match test),
-# followed by a literal "("). The argument name carries non-ASCII bytes too —
+# followed by a literal "(". The argument name carries non-ASCII bytes too —
 # a browser reads them as identifier characters — so it is never truncated
 # mid-identifier: var(--ms-primaryé) names --ms-primaryé, not the defined
 # --ms-primary followed by junk. A var() the scan cannot extract a name from —
@@ -847,11 +992,63 @@ function script_executes(has_type, type, has_nomodule,   v) {
 # a CSS escape — is reported as TOKEN_UNREC instead of being skipped. `base`
 # is the file line of text's first character, so the reported line stays
 # file-absolute for excerpts (style blocks, style attributes).
-function scan_css(text, file, base,   n, i, j, k, start, c, name, pos, vstart, p) {
+function scan_css(text, file, base, mode,   n, i, j, k, start, c, name, pos, vstart, p, q, run) {
   n = length(text)
   i = 1
   while (i <= n) {
     c = substr(text, i, 1)
+    # A backslash outside a string escapes the next character: an escaped
+    # quote is an identifier character, not a string opener, and an
+    # escaped /* is not a comment opener. The whole run of backslashes
+    # decides: an odd run leaves the last backslash escaping the next
+    # character, while an even run pairs them all off, so the quote after
+    # \\ is a real opener. Any other escape (hex or single character)
+    # reaches decode_ident below, which reads it as part of an
+    # identifier, so a hex escape that decodes to a quote never reaches
+    # the quote test either.
+    if (mode != "js" && c == "\\") {
+      j = i
+      while (j <= n && substr(text, j, 1) == "\\") j++
+      run = j - i
+      if (j <= n && (substr(text, j, 1) == "\"" || substr(text, j, 1) == "'" ||
+                     (substr(text, j, 1) == "/" && substr(text, j + 1, 1) == "*"))) {
+        # Odd run: skip the run and the escaped character. Even run:
+        # skip only the run, so the quote is re-read as a string opener.
+        i = (run % 2 == 1) ? j + 1 : j
+        continue
+      }
+    }
+    # A quote opens a string in CSS text: skip to the matching closing
+    # quote, honoring backslash escapes (a backslash skips the next
+    # character, so an escaped quote does not close the string). An
+    # unescaped newline ends the string as a bad-string token, so the
+    # scan resumes after it instead of pairing the quote with a later
+    # one; a backslash escaping the newline (LF, CR, or FF, CRLF counting
+    # as one) is skipped with it and the string continues. An
+    # unterminated string runs to the end of the text. JS text is not
+    # skipped, as a JS string can carry CSS.
+    if (mode != "js" && (c == "\"" || c == "'")) {
+      q = c
+      i++
+      while (i <= n) {
+        if (substr(text, i, 1) == "\\") {
+          i++
+          if (i <= n) {
+            if (substr(text, i, 1) == "\r" && substr(text, i + 1, 1) == "\n") i += 2
+            else i++
+          }
+          continue
+        }
+        if (substr(text, i, 1) == "\n" || substr(text, i, 1) == "\r" || substr(text, i, 1) == "\f") {
+          i++
+          if (substr(text, i - 1, 1) == "\r" && substr(text, i, 1) == "\n") i++
+          break
+        }
+        if (substr(text, i, 1) == q) { i++; break }
+        i++
+      }
+      continue
+    }
     # Only an identifier start can begin a spelling of var( — a digit, a
     # parenthesis, or any other character cannot, and a browser never reads
     # var() there.
@@ -972,13 +1169,13 @@ BEGIN {
       cssfile[ncss] = f
       csscontent[ncss] = content
     } else {
-      scan_css(strip_css_comments(content, f, 1), f, 1)
+      scan_css(strip_css_comments(content, f, 1), f, 1, "js")
     }
   }
 
   # Uses in every discovered CSS file. Comments are not uses.
   for (ci = 1; ci <= ncss; ci++)
-    scan_css(strip_css_comments(csscontent[ci], cssfile[ci], 1), cssfile[ci], 1)
+    scan_css(strip_css_comments(csscontent[ci], cssfile[ci], 1), cssfile[ci], 1, "css")
 
   # The reference page: HTML comments stripped, then walked tag by tag.
   html = strip_html_comments(readfile(page))
@@ -1172,7 +1369,7 @@ BEGIN {
         }
         # The var() uses count.
         sbase = (ATTR_VPOS[k] > 0) ? line_of(html, tagbase + ATTR_VPOS[k] - 1) : line_of(html, i)
-        scan_css(strip_css_comments(ATTR_VAL[k], page, sbase), page, sbase)
+        scan_css(strip_css_comments(ATTR_VAL[k], page, sbase), page, sbase, "css")
       } else if (lname == "link" && an == "rel") {
         if (!tag_rel_seen) { tag_rel = ATTR_VAL[k]; tag_rel_seen = 1 }
       } else if (lname == "link" && an == "href") {
@@ -1264,7 +1461,7 @@ BEGIN {
       if (lname == "script" && !has_src &&
           script_executes(has_type, tag_type, has_nomodule)) {
         sbase = line_of(html, j)
-        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase)
+        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase, "js")
       }
       i = cpos + gt
       continue
@@ -1296,7 +1493,7 @@ BEGIN {
         break
       }
       sbase = line_of(html, j)
-      scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase)
+      scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase, "css")
       i = cpos + gt
       continue
     }
