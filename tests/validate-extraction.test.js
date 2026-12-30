@@ -1703,6 +1703,26 @@ t("fails when a class appears only as a custom-property value", () => {
   assert.match(output, /ms-value-only \(reference\/index\.html:\d+\)/);
 });
 
+t("fails when a class appears only in an at-rule selector condition", () => {
+  const root = makeRepoCopy();
+  // @supports selector(...) tests a selector; it does not define the
+  // class. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    "@supports selector(.ms-prelude-only) { .ms-btn { color: red; } }\n.ms-btn {"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-prelude-only"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-prelude-only \(reference\/index\.html:\d+\)/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);

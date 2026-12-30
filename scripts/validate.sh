@@ -1606,6 +1606,7 @@ has_disabled = 0
         if (depth > 0) depth--
         lastbrace = ci2
       } else if (ch == "." && (depth == 0 || blk[depth] == "at") && substr(cc, ci2 + 1, 3) == "ms-") {
+      if (index(substr(cc, lastbrace + 1, ci2 - lastbrace - 1), "@") > 0) continue
         nm = "ms-"
         k = ci2 + 4
         while (k <= length(cc) && (substr(cc, k, 1) ~ /[A-Za-z0-9_-]/ || substr(cc, k, 1) ~ /[^\000-\177]/)) { nm = nm substr(cc, k, 1); k++ }
@@ -1614,7 +1615,6 @@ has_disabled = 0
         if (f in loadedcss) classdef_loaded[nm] = 1
       }
     }
-  }
   }
 
   # Verdicts. The missing families are sorted by name so the failure message
