@@ -1005,6 +1005,35 @@ t("passes when a new design CSS file uses only defined tokens", () => {
   assert.equal(status, 0, output);
 });
 
+t("fails when a design JS file hides an undefined token behind JS line comments", () => {
+  const root = makeRepoCopy();
+  // A /* inside a JS line comment is not a block comment: the assignment
+  // between the two // lines executes, so its var() must be scanned. A
+  // CSS-style stripper that treats the /* and */ as a block comment
+  // swallows the use and the gate passes silently. (misospace/ui#53 review
+  // finding.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    "// /*\nel.style.color = `var(\n  --ms-no-such-token\n)`;\n// */\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a design JS file uses only defined tokens behind JS line comments", () => {
+  const root = makeRepoCopy();
+  // The // lines must be dropped without raising a false verdict: a
+  // defined token in executable code between them keeps the gate green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    "// /*\nel.style.color = `var(--ms-primary)`;\n// */\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails when the page uses a class defined only in a design CSS file it does not load", () => {
   const root = makeRepoCopy();
   // A class defined only in an extra design CSS file the page does not link

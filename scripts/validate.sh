@@ -720,7 +720,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # character, not a string opener, and an escaped /* does not open a
 # comment. `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -757,7 +757,7 @@ function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, 
           # after it is a second, unescaped newline that ends it.
           esc_nl = (c == "\r")
           line = substr(line, 2)
-        } else if (c == "\r" || c == "\f") {
+        } else if ((c == "\r" || c == "\f") && !(mode == "js" && in_s == "`")) {
           # A CR or FF inside a split line is a newline too: unescaped,
           # it ends the string here, as the \n separator below does.
           s = s c
@@ -804,12 +804,18 @@ function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, 
             line = substr(line, 2)
           }
         }
-      } else if (c == "\"" || c == "'") {
+      } else if (c == "\"" || c == "'" || (mode == "js" && c == "`")) {
         # A quote outside a comment opens a string.
         s = s c
         in_s = c
         sstart = i
         line = substr(line, 2)
+      } else if (mode == "js" && substr(line, 1, 2) == "//") {
+        # A // outside a string starts a JS line comment: the rest
+        # of the line is comment, so drop it — a /* inside one
+        # must not open a block comment that swallows the
+        # executable code on the following lines.
+        line = ""
       } else if (substr(line, 1, 2) == "/*") {
         # A /* outside a string and a comment opens a comment.
         line = substr(line, 3)
@@ -831,7 +837,7 @@ function strip_css_comments(css, file, base,   out, n, lines, i, last, line, s, 
     # unterminated-string verdict below — only a string still open at
     # end of text does.
     if (i < last) {
-      if (in_s != "" && !esc && !esc_nl) in_s = ""
+      if (in_s != "" && !esc && !esc_nl && !(mode == "js" && in_s == "`")) in_s = ""
       esc = 0
       esc_nl = 0
     }
@@ -1200,13 +1206,13 @@ BEGIN {
       cssfile[ncss] = f
       csscontent[ncss] = content
     } else {
-      scan_css(strip_css_comments(content, f, 1), f, 1, "js")
+      scan_css(strip_css_comments(content, f, 1, "js"), f, 1, "js")
     }
   }
 
   # Uses in every discovered CSS file. Comments are not uses.
   for (ci = 1; ci <= ncss; ci++)
-    scan_css(strip_css_comments(csscontent[ci], cssfile[ci], 1), cssfile[ci], 1, "css")
+    scan_css(strip_css_comments(csscontent[ci], cssfile[ci], 1, "css"), cssfile[ci], 1, "css")
 
   # The reference page: HTML comments stripped, then walked tag by tag.
   html = strip_html_comments(readfile(page))
@@ -1400,7 +1406,7 @@ BEGIN {
         }
         # The var() uses count.
         sbase = (ATTR_VPOS[k] > 0) ? line_of(html, tagbase + ATTR_VPOS[k] - 1) : line_of(html, i)
-        scan_css(strip_css_comments(ATTR_VAL[k], page, sbase), page, sbase, "css")
+        scan_css(strip_css_comments(ATTR_VAL[k], page, sbase, "css"), page, sbase, "css")
       } else if (lname == "link" && an == "rel") {
         if (!tag_rel_seen) { tag_rel = ATTR_VAL[k]; tag_rel_seen = 1 }
       } else if (lname == "link" && an == "href") {
@@ -1492,7 +1498,7 @@ BEGIN {
       if (lname == "script" && !has_src &&
           script_executes(has_type, tag_type, has_nomodule)) {
         sbase = line_of(html, j)
-        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase, "js")
+        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase, "js"), page, sbase, "js")
       }
       i = cpos + gt
       continue
@@ -1524,7 +1530,7 @@ BEGIN {
         break
       }
       sbase = line_of(html, j)
-      scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase), page, sbase, "css")
+      scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase, "css"), page, sbase, "css")
       i = cpos + gt
       continue
     }
