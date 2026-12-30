@@ -1283,7 +1283,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     }
     # return, throw, and yield forbid a line terminator before
     # their operand: a { on the next line is a block, not the
-    # operand (return\n{}). Check prev_word here, not only in the
+    # operand (return\n{}). debugger, break, and continue are
+    # statements that end at the line boundary (ASI; a break or
+    # continue label must be on the same line): the next line starts
+    # at statement position. Check prev_word here, not only in the
     # flush above: a trailing space flushes the word earlier, and
     # that path must not let the keyword survive the line end.
     # Clearing the keyword also resets prev_sig to statement
@@ -1291,13 +1294,13 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # ) of if (x)) must not survive as a value, or a / on the next
     # line would read as division and hide a regex such as /[//]/.
     # A word after a dot (word_dot) is a property name, not the
-    # keyword (obj.return): prev_sig stays ".", so a / on the next
-    # line is division continuing the property access.
+    # keyword (obj.return, obj.debugger): prev_sig stays ".", so a /
+    # on the next line is division continuing the property access.
     # The other expression keywords (typeof, delete, void, await,
     # case, new, ...) take an operand on the next line, so prev_word
     # must survive the line end for the / or { decision there
     # (if (x) typeof\n/[//]/ is a regex, not division).
-    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield") {
+    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield" || prev_word == "debugger" || prev_word == "break" || prev_word == "continue") {
       prev_word = ""
       prev_prev_word = ""
       if (!word_dot) {

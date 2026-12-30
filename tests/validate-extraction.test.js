@@ -2521,6 +2521,80 @@ t("fails when an undefined token follows a regex after throw split across lines"
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
 
+t("fails when an undefined token follows a regex after debugger split across lines", () => {
+  const root = makeRepoCopy();
+  // debugger is a statement that ends at the line boundary (ASI), so
+  // the / on the next line opens a regex, not division: the // inside
+  // /[//]/ is regex text, not a line comment, and the var() after it
+  // is real code. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'debugger\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after debugger split across lines with a trailing space", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes debugger before the line end; the
+  // line-end keyword clear must still apply. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'debugger \n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after break split across lines", () => {
+  const root = makeRepoCopy();
+  // break ends at the line boundary (ASI; a label must be on the same
+  // line), so the / on the next line opens a regex. (Review finding
+  // on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'while (x) { break\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after continue split across lines", () => {
+  const root = makeRepoCopy();
+  // Same line-end ASI class as break: continue ends the statement at
+  // the line boundary, so the / on the next line opens a regex.
+  // (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'while (x) { continue\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a division after a property named debugger split across lines leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // obj.debugger is a property name (word_dot), not the debugger
+  // statement: the line-end keyword clear must not reset prev_sig,
+  // so the / on the next line is division and the trailing // comment
+  // is dropped. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x = obj.debugger\n/ 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails when a regex follows a genuine return after a property named return split across lines", () => {
   const root = makeRepoCopy();
   // The second return is genuine, not a property: word_dot must
