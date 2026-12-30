@@ -1373,6 +1373,7 @@ BEGIN {
     has_media = 0
     has_type = 0
     has_nomodule = 0
+has_disabled = 0
     has_base_href = 0
     for (k = 1; k <= count; k++) {
       an = tolower(ATTR_NAME[k])
@@ -1412,6 +1413,7 @@ BEGIN {
       } else if (lname == "link" && an == "href") {
         if (!has_href) { tag_href = ATTR_VAL[k]; has_href = 1 }
       } else if (lname == "link" && an == "media") {
+} else if (lname == "link" && an == "disabled") { has_disabled = 1 }
         if (!has_media) { tag_media = ATTR_VAL[k]; has_media = 1 }
       } else if (lname == "script" && an == "src") {
         if (!has_src) { tag_src = ATTR_VAL[k]; has_src = 1 }
@@ -1440,7 +1442,7 @@ BEGIN {
     # path; the set is built after the walk, and an href that maps to no
     # discovered file simply adds no definitions.
     if (tpl_depth == 0) {
-      if (lname == "link" && has_href && rel_is_stylesheet(tag_rel) &&
+      if (lname == "link" && !has_disabled && has_href && rel_is_stylesheet(tag_rel) &&
           link_media_applies(has_media, tag_media)) {
         if (tag_href == "../design/tokens.css") asset["tokens"] = 1
         if (tag_href == "../design/primitives.css") asset["primitives"] = 1

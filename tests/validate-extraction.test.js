@@ -464,6 +464,23 @@ t("fails when a stylesheet is linked behind media that never applies", () => {
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when the tokens stylesheet link is disabled", () => {
+  const root = makeRepoCopy();
+  // A <link> with a disabled attribute is not applied by the browser,
+  // so it carries no asset even though href and rel match. The check
+  // must fail closed on it, the same way a media that never applies
+  // does. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link rel="stylesheet" href="../design/tokens.css" disabled />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
 t("fails when a class is defined only in a stylesheet linked behind media that never applies", () => {
   const root = makeRepoCopy();
   // The media="not all" link does not apply, so extra.css is not loaded: the
