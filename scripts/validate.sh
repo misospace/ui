@@ -850,6 +850,34 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   return out
 }
 
+  # Blank the contents of quoted strings (quotes kept, interiors
+  # replaced with spaces) so a .ms- name inside a declaration value
+  # such as content: "example .ms-no-such-class" is not mistaken for
+  # a selector. Comments are already gone when this runs.
+  function blank_css_strings(text,   out, i, L, c, q) {
+    out = ""
+    i = 1
+    L = length(text)
+    while (i <= L) {
+      c = substr(text, i, 1)
+      if (c == "\"" || c == "'") {
+        q = c
+        out = out c
+        i++
+        while (i <= L) {
+          if (substr(text, i, 1) == "\\") { out = out "  "; i += 2; continue }
+          if (substr(text, i, 1) == q) { out = out q; i++; break }
+          out = out " "
+          i++
+        }
+      } else {
+        out = out c
+        i++
+      }
+    }
+    return out
+  }
+
 # Parse a tag's attribute region into parallel arrays ATTR_NAME[], ATTR_VAL[],
 # and ATTR_VPOS[] (1-based position of the value's first character within the
 # tag, 0 when the attribute carries no value); return the count. Quoted values
@@ -1558,7 +1586,7 @@ has_disabled = 0
   # too, the way the token read does.
   for (ci = 1; ci <= ncss; ci++) {
     f = cssfile[ci]
-    cc = strip_css_comments(csscontent[ci], cssfile[ci], 1, "css")
+    cc = blank_css_strings(strip_css_comments(csscontent[ci], cssfile[ci], 1, "css"))
     while (match(cc, /\.ms-([A-Za-z0-9_-]|[^\000-\177])+/)) {
       # A match inside a quoted value (content: ".ms-x") or a
       # parenthesized value is not a selector: only a .ms- name

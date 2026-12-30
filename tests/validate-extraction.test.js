@@ -1662,6 +1662,27 @@ t("fails when a required asset carries an integrity attribute", () => {
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when a class appears only mid-string in a CSS declaration value", () => {
+  const root = makeRepoCopy();
+  // A .ms-* name inside a quoted string is not a selector, even when
+  // it is not at the start of the string. (misospace/ui#53 review
+  // finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    '.ms-btn { content: "example .ms-midstring"; }\n.ms-btn {'
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-midstring"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-midstring \(reference\/index\.html:\d+\)/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
