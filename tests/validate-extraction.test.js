@@ -1185,6 +1185,57 @@ t("fails when a design file cannot be read", () => {
   assert.match(output, /design\/dangling\.css a design file the scan cannot read/);
 });
 
+t("fails quickly on a FIFO under design/ instead of blocking the scan", (context) => {
+  const root = makeRepoCopy();
+  const fifoPath = path.join(root, "design/x.css");
+  const fifo = spawnSync("mkfifo", [fifoPath]);
+  if (fifo.error || fifo.status !== 0) {
+    context.skip("mkfifo unavailable");
+    return;
+  }
+  // A dedicated run with a timeout, not runValidate: the point is that the
+  // gate fails fast instead of blocking on opening the FIFO. The copy's
+  // validate.sh runs the suite itself, so keep the fixture stand-down.
+  const result = spawnSync("bash", ["scripts/validate.sh"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30000,
+    env: { ...process.env, MS_UI_NAMESPACING_FIXTURE: "1" },
+  });
+  const output = (result.stdout || "") + (result.stderr || "");
+  assert.equal(result.error, undefined, output);
+  assert.equal(result.status, 1, output);
+  assert.match(output, /FAIL:.*design\/x\.css/);
+  assert.match(output, /neither a regular file nor a readable symlink/);
+});
+
+t("fails quickly on a symlink to a FIFO under design/ instead of blocking the scan", (context) => {
+  const root = makeRepoCopy();
+  // A symlink passes -L, but following it opens the FIFO and blocks the
+  // same way as a direct FIFO entry, so the guard must look through it.
+  // The FIFO itself lives outside design/ so only the symlink is enumerated.
+  const fifo = spawnSync("mkfifo", [path.join(root, "fifo-target")]);
+  if (fifo.error || fifo.status !== 0) {
+    context.skip("mkfifo unavailable");
+    return;
+  }
+  fs.symlinkSync(
+    path.join(root, "fifo-target"),
+    path.join(root, "design/link.css")
+  );
+  const result = spawnSync("bash", ["scripts/validate.sh"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30000,
+    env: { ...process.env, MS_UI_NAMESPACING_FIXTURE: "1" },
+  });
+  const output = (result.stdout || "") + (result.stderr || "");
+  assert.equal(result.error, undefined, output);
+  assert.equal(result.status, 1, output);
+  assert.match(output, /FAIL:.*design\/link\.css/);
+  assert.match(output, /neither a regular file nor a readable symlink/);
+});
+
 t("fails when a var() name carries non-ASCII identifier characters", () => {
   const root = makeRepoCopy();
   // --ms-primaryé is a distinct token from --ms-primary: a browser reads the
