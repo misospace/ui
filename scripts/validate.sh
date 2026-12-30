@@ -776,7 +776,16 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # case_ternary, so a `:` at the recorded depth first answers that
 # `?` and only a `:` with no pending `?` is the case terminator
 # (`case cond ? a : b:`). case_colon is cleared by any intervening
-# significant token.
+# significant token. A `function` word sets func_kw and func_decl: a
+# declaration only in statement position (prev_sig "", ";", "{", or
+# "}") and not after an expression keyword (return, throw, typeof,
+# and the rest). `export default function f() {}` and the anonymous
+# form are declarations too (HoistableDeclaration), so `default` is
+# not an expression keyword here: prev_sig is already statement
+# position and prev_word "default" must not force func_decl to false.
+# `export default /re/` still takes an expression, so `default` stays
+# in the regex-opener keyword list. func_decl marks the paren stack
+# entry "funcdecl", whose closing ) and body { are statement position.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
 function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label) {
@@ -1037,7 +1046,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if (cur_word != "") {
             if (cur_word == "function") {
               func_kw = 1
-              func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
+              func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
             }
             if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
             if (cur_word == "class" && !word_dot) {
@@ -1071,7 +1080,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           eff = (cur_word != "" ? cur_word : prev_word)
           if (eff == "function") {
             func_kw = 1
-            func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
+            func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
           }
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           if (cur_word == "class" && !word_dot) {
@@ -1186,7 +1195,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           else if (c == "]") brdepth--
           if (cur_word == "function") {
             func_kw = 1
-            func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
+            func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
           }
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           if (cur_word == "class" && !word_dot) {
@@ -1282,7 +1291,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     if (cur_word != "") {
       if (cur_word == "function") {
         func_kw = 1
-        func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
+        func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
       }
       if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
       if (cur_word == "class" && !word_dot) {

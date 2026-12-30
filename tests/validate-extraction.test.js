@@ -1454,13 +1454,29 @@ t("fails when an undefined token follows a regex after export default", () => {
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
 
-t("passes when a function expression as export default is divided and a trailing // comment follows", () => {
+t("fails when an undefined token follows a regex after an exported default function declaration", () => {
   const root = makeRepoCopy();
-  // export default function(){} is an expression, not a declaration:
-  // the / after its body is division, so the trailing // is dropped.
+  // export default function f(){} is a declaration (HoistableDeclaration),
+  // not an expression: the / after its body opens a regex, so the //
+  // inside /[//]/ is regex text and the var() after it is real code.
+  // default must not force func_decl to false. (Review finding on #63.)
   fs.writeFileSync(
     path.join(root, "design/extra.js"),
-    'export default function() { } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+    'export default function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a function expression assigned to a variable is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // var f = function(){} is an expression, not a declaration: the /
+  // after its body is division, so the trailing // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var f = function() { } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
   );
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
