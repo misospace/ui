@@ -538,6 +538,86 @@ t(
   }
 );
 
+t("fails when a <style> inside a double-escaped script contains a var()", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // <!-- enters the escaped state and <script> the double-escaped
+  // state, so the first </script> returns to the escaped state and
+  // does not end the script: the <style> inside stays raw script
+  // content and its var() is a real use, not CSS string content.
+  append(
+    root,
+    "reference/index.html",
+    '\n<script>const css = `<!--<script></script><style>"var(--ms-no-such-in-double-escaped)"</style>`;</script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-in-double-escaped/);
+});
+
+t("fails when a <style> inside a double-escaped script with attributes contains a var()", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // A <script> open tag with attributes still enters the
+  // double-escaped state; the first </script> only returns to the
+  // escaped state, so the <style> inside stays raw.
+  append(
+    root,
+    "reference/index.html",
+    '\n<script><!--<script type="text/javascript"></script><style>"var(--ms-no-such-in-double-escaped-attr)"</style></script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-in-double-escaped-attr/);
+});
+
+t("passes when </script> in the escaped state closes the script before a <style> string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // After <!-- the script is in the escaped state, so </script>
+  // ends it; the following <style> block is real CSS and a var()
+  // inside its quoted string is string content, not a use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<script><!--</script><style>.ms-extraction-test { content: "var(--ms-no-such-after-escaped-close)"; }</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("passes when --> returns a double-escaped script to plain data so </script> closes it", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // --> in the double-escaped state returns to plain script data,
+  // not the escaped state: a <script> after it opens nothing, so
+  // the next </script> ends the script and the <style> string
+  // after it is CSS string content, not a use. (Returning to the
+  // escaped state instead would let that <script> double-escape
+  // and swallow the </script>.)
+  append(
+    root,
+    "reference/index.html",
+    '\n<script><!--<script>--><script></script><style>.ms-extraction-test { content: "var(--ms-no-such-after-dashdash)"; }</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("fails when a <style> after </plaintext> contains a var() in a string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // Plaintext state ends only at EOF: </plaintext> is text, so the
+  // <style> after it is still plaintext and its quoted var() stays
+  // raw and is a real use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<plaintext></plaintext><style>.ms-x{content:"var(--ms-no-such-after-plaintext-close)"}</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-after-plaintext-close/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy("ms-validate-token-strings-");
   const { status, output } = runValidate(root);

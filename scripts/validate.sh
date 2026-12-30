@@ -393,7 +393,13 @@ ok "design CSS selectors and custom properties are namespaced"
 #    values included, so a <style> inside an attribute value opens
 #    nothing), and script/textarea/title/xmp/iframe/noembed/noframes/
 #    plaintext/noscript content is raw text, so a <style> inside it
-#    opens nothing. An
+#    opens nothing. Script content follows the HTML script-data
+#    states: <!-- enters the escaped state, a <script> open tag there
+#    enters the double-escaped state, </script> in the double-escaped
+#    state returns to the escaped state (only </script> in the escaped
+#    or plain state ends the script), and --> in either escaped state
+#    returns to plain script data. Plaintext never ends, so a
+#    </plaintext> inside it is text, not a close tag. An
 #    unterminated comment or tag leaves the remainder raw, so a var()
 #    after it is not stripped. All other reference content -- scripts,
 #    inline style="..." attributes, non-HTML files -- and design/*.js
@@ -422,6 +428,11 @@ function find_tag_end(s, start,   tag_end_j, tag_end_c, tag_end_q) {
 function is_open_style(s, i,   nxt) {
   if (tolower(substr(s, i, 6)) != "<style") return 0
   nxt = substr(s, i + 6, 1)
+  return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">" || nxt == "/"
+}
+function is_open_script(s, i,   nxt) {
+  if (tolower(substr(s, i, 7)) != "<script") return 0
+  nxt = substr(s, i + 7, 1)
   return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">" || nxt == "/"
 }
 function is_close_style(s, i,   nxt) {
@@ -458,11 +469,47 @@ BEGIN { whole = "" }
 { whole = whole $0 "\n" }
 END {
   in_comment = 0; in_string = ""; in_style = (mode == "html") ? 0 : 1
-  rawtext = ""
+  rawtext = ""; script_escape = 0
   out = ""; i = 1; len = length(whole)
   while (i <= len) {
     if (!in_style) {
       if (rawtext != "") {
+        if (rawtext == "plaintext") {
+          # Plaintext state ends only at EOF: a </plaintext> is text.
+          out = out substr(whole, i); break
+        }
+        if (rawtext == "script") {
+          # Script data states (script_escape: 0 plain, 1 escaped,
+          # 2 double-escaped). --> in either escaped state returns
+          # to plain script data; <!-- in plain data enters the
+          # escaped state; a <script> open tag in the escaped state
+          # enters the double-escaped state; </script> ends the
+          # script only from plain or escaped state, and returns
+          # from double-escaped to escaped. All other bytes stay
+          # raw, so a <style> seen here opens nothing.
+          if (script_escape > 0 && substr(whole, i, 3) == "-->") {
+            script_escape = 0; out = out "-->"; i += 3; continue
+          }
+          if (substr(whole, i, 1) == "<") {
+            if (script_escape == 0 && substr(whole, i, 4) == "<!--") {
+              script_escape = 1; out = out "<!--"; i += 4; continue
+            }
+            if (script_escape == 1 && is_open_script(whole, i)) {
+              script_escape = 2
+            } else if (is_close_tag(whole, i, "script")) {
+              tag_end = find_tag_end(whole, i + 1)
+              if (tag_end > 0) {
+                out = out substr(whole, i, tag_end - i + 1)
+                if (script_escape == 2) script_escape = 1
+                else { rawtext = ""; script_escape = 0 }
+                i = tag_end + 1; continue
+              }
+              out = out substr(whole, i); break
+            }
+            out = out substr(whole, i, 1); i++; continue
+          }
+          out = out substr(whole, i, 1); i++; continue
+        }
         if (substr(whole, i, 1) == "<" && is_close_tag(whole, i, rawtext)) {
           tag_end = find_tag_end(whole, i + 1)
           if (tag_end > 0) {
@@ -498,7 +545,7 @@ END {
         tag_end = find_tag_end(whole, i + 1)
         if (tag_end > 0) {
           out = out substr(whole, i, tag_end - i + 1)
-          if (is_rawtext(tag_name(whole, i))) rawtext = tag_name(whole, i)
+          if (is_rawtext(tag_name(whole, i))) { rawtext = tag_name(whole, i); script_escape = 0 }
           i = tag_end + 1; continue
         }
         out = out substr(whole, i); break
