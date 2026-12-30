@@ -1748,6 +1748,31 @@ t("fails when a stray quote in an end-tag name hides a comment with fake asset t
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when a stray </style> before a comment hides fake asset tags", () => {
+  const root = makeRepoCopy();
+  // An end tag does not open raw text: only a start tag does. A stray
+  // </style> before a comment must not switch the pre-pass into raw-text
+  // mode, or it copies the comment through the end of the page (no later
+  // </style> exists) and the walker counts the asset tags inside the
+  // comment. The real load tags are dropped, so the fake ones are the
+  // only candidates. (misospace/ui#56)
+  const html = readPage(root);
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const fake =
+    '\n    </style> <!-- <link rel="stylesheet" href="../design/tokens.css"> ' +
+    '<link rel="stylesheet" href="../design/primitives.css"> ' +
+    '<script src="../design/theme.js"></script> -->\n';
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + fake);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
 t("fails when an undefined class follows an unquoted value with an equals sign and a quote", () => {
   const root = makeRepoCopy();
   // data-x=foo="x is one unquoted value: the second "=" and the quote

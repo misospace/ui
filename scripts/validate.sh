@@ -587,7 +587,7 @@ function find_raw_close(text, from, name,   low, k, pos, sb, bc) {
 # xmp, iframe, noembed, noframes, noscript, plaintext) is copied as-is, so a
 # "<!--" in style content — a CDO token the CSS parser ignores, not a comment
 # — cannot eat the rules that follow it before check 6 scans them.
-function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, cstart, raw, tagname, name_done, st, rtpos, gt, seglen, tl) {
+function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, cstart, raw, tagname, name_done, st, rtpos, gt, seglen, tl, endtag) {
   out = ""
   n = length(html)
   i = 1
@@ -596,6 +596,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
   tagname = ""
   name_done = 0
   st = 0
+  endtag = 0
   while (i <= n) {
     c = substr(html, i, 1)
     if (raw != "") {
@@ -639,7 +640,8 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
       # text and leave a <!-- --> inside its content unstripped for the
       # walker. A leading "/" after "<" is an end tag, not part of the name:
       # it is consumed when the tag opens (below), so "</div"foo"" is one
-      # end tag named div"foo", not a name ended by the slash. The attribute
+      # end tag named div"foo", not a name ended by the slash, and an end
+      # tag never opens raw-text mode (see the ">" branch below). The attribute
       # region uses the tokenizer's attribute-position state machine, the
       # same one the main walk's end-tag and start-tag parsers use: states
       # 0 before a name, 1 in a name, 2 after a name, 3 before a value,
@@ -656,17 +658,22 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
       # matching quote (HTML has no backslash escapes in attribute values),
       # so a "<!--" inside it is just text. The tag name is captured so a
       # raw-text element (script/textarea/title) switches the pre-pass into
-      # raw-text mode at its start tag.
+      # raw-text mode at its start tag — never at its end tag.
       if (c == ">" && st != 4 && st != 5) {
         in_tag = 0
         out = out c
         i++
         # Every raw-text element: its content is text to the HTML tokenizer,
         # never markup — not even a comment. <plaintext> joins the set but has
-        # no close tag; the raw branch above copies it to the end.
-        tl = tolower(tagname)
-        if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
-          raw = tl
+        # no close tag; the raw branch above copies it to the end. Only a
+        # start tag opens it: a stray </style> before a comment must not
+        # copy the comment (and any fake asset tags in it) through the end
+        # of the page looking for a </style> that never comes.
+        if (!endtag) {
+          tl = tolower(tagname)
+          if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
+            raw = tl
+        }
       } else if (!name_done) {
         if (c ~ /[[:space:]]/ || c == "/") {
           name_done = 1
@@ -742,9 +749,11 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
       tagname = ""
       name_done = 0
       st = 0
+      endtag = 0
       out = out c
       i++
       if (substr(html, i, 1) == "/") {
+        endtag = 1
         out = out "/"
         i++
       }
