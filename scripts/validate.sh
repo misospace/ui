@@ -369,8 +369,59 @@ fi
 ok "design CSS selectors and custom properties are namespaced"
 
 # 6. Token closure: every --ms-* custom property used anywhere in design/ or
-#    the reference page is defined in design/tokens.css.
-used_tokens="$(grep -rhoE 'var\(--ms-[A-Za-z0-9_-]+' design/ reference/ | sed 's/^var(//' | LC_ALL=C sort -u)"
+#    the reference page is defined in design/tokens.css. CSS files under
+#    design/ are scanned string-aware (misospace/ui#54): a var() inside a
+#    quoted CSS string is string content, not a use, so
+#    content: "var(--ms-x)" does not name a token. The awk pass drops
+#    /* */ comments and quoted strings (a backslash escapes the next
+#    character, so an escaped quote does not end a string; an unescaped
+#    newline ends a string as a bad-string, while a backslash-newline
+#    line continuation keeps it open) and emits every other character.
+#    Comments and strings are tracked together, so a quote inside a
+#    comment opens no string and a /* inside a string starts no comment.
+#    Other files (design/*.js, the reference page) are scanned raw as
+#    before: JS strings can carry CSS the browser applies, and HTML
+#    text is not CSS. CSS discovery mirrors check 5.
+if ! design_css_files="$(find design -type f -iname '*.css' | LC_ALL=C sort)"; then
+  fail "cannot list the CSS files under design/"
+fi
+if ! design_other_files="$(find design -type f ! -iname '*.css' | LC_ALL=C sort)"; then
+  fail "cannot list the non-CSS files under design/"
+fi
+css_used="$(while IFS= read -r css_file; do
+  [ -n "$css_file" ] || continue
+  awk '
+    BEGIN { in_comment = 0; in_string = "" }
+    {
+      out = ""; i = 1; len = length($0); escaped_nl = 0
+      while (i <= len) {
+        c = substr($0, i, 1)
+        if (in_comment) {
+          if (c == "*" && i < len && substr($0, i + 1, 1) == "/") { in_comment = 0; i += 2 } else i++
+          continue
+        }
+        if (in_string != "") {
+          if (c == "\\") {
+            if (i == len) { escaped_nl = 1; i++ } else i += 2
+            continue
+          }
+          if (c == in_string) { in_string = ""; i++; continue }
+          i++; continue
+        }
+        if (c == "/" && i < len && substr($0, i + 1, 1) == "*") { in_comment = 1; i += 2; continue }
+        if (c == "\"" || c == "\047") { in_string = c; i++; continue }
+        out = out c; i++
+      }
+      if (in_string != "" && !escaped_nl) in_string = ""
+      print out
+    }
+  ' "$css_file" | grep -oE 'var\(--ms-[A-Za-z0-9_-]+' | sed 's/^var(//' || true
+done <<< "$design_css_files" | LC_ALL=C sort -u || true)"
+other_used="$( { while IFS= read -r other_file; do
+  [ -n "$other_file" ] || continue
+  grep -hoE 'var\(--ms-[A-Za-z0-9_-]+' "$other_file" || true
+done <<< "$design_other_files"; grep -rhoE 'var\(--ms-[A-Za-z0-9_-]+' reference/ || true; } | sed 's/^var(//' | LC_ALL=C sort -u || true)"
+used_tokens="$( { printf '%s\n' "$css_used" "$other_used"; } | grep -v '^$' | LC_ALL=C sort -u || true )"
 defined_tokens="$(grep -hoE '^[[:space:]]*--ms-[A-Za-z0-9_-]+:' design/tokens.css | sed 's/^[[:space:]]*//; s/:$//' | LC_ALL=C sort -u)"
 missing_tokens="$(comm -23 <(printf '%s\n' "$used_tokens") <(printf '%s\n' "$defined_tokens"))"
 [ -z "$missing_tokens" ] || fail "undefined tokens used:
