@@ -847,8 +847,13 @@ BEGIN {
     # a tag may span lines.
     j = i + 1
     name = ""
-    while (j <= n && substr(html, j, 1) ~ /[A-Za-z0-9-]/) {
-      name = name substr(html, j, 1)
+    # A tag name runs until whitespace, "/", or ">" (the HTML tag-name
+    # state), so <script.widget> is not the raw-text element script
+    # and its content is markup, not text to skip.
+    while (j <= n) {
+      c = substr(html, j, 1)
+      if (c ~ /[[:space:]]/ || c == "/" || c == ">") break
+      name = name c
       j++
     }
     tag = ""

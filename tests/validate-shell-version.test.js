@@ -181,6 +181,49 @@ t("fails explicitly when label markup is not recognizable", () => {
   );
 });
 
+t("fails when a stale version label sits inside a <script.widget> element", () => {
+  const root = makeRepoCopy();
+  const { file, html } = readPage(root);
+  const expected = expectedLabel(root);
+  // "script.widget" is not the raw-text element script, so the label
+  // inside it is markup and its stale version must fail the check
+  // instead of being skipped as script text.
+  fs.writeFileSync(
+    file,
+    html + '\n<script.widget><span class="ms-shell-meta">v9.9.9</span></script.widget>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.ok(
+    output.includes(
+      `FAIL: reference page shell version label(s) do not match version.txt (expected ${expected})`
+    ),
+    output
+  );
+  assert.ok(output.includes("v9.9.9"), output);
+});
+
+t("fails when a stale version label sits inside a <style.widget> element", () => {
+  const root = makeRepoCopy();
+  const { file, html } = readPage(root);
+  const expected = expectedLabel(root);
+  // "style.widget" is not the raw-text element style, so the label
+  // inside it is markup and its stale version must fail the check.
+  fs.writeFileSync(
+    file,
+    html + '\n<style.widget><span class="ms-shell-meta">v9.9.9</span></style.widget>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.ok(
+    output.includes(
+      `FAIL: reference page shell version label(s) do not match version.txt (expected ${expected})`
+    ),
+    output
+  );
+  assert.ok(output.includes("v9.9.9"), output);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
