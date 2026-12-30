@@ -1,0 +1,1733 @@
+"use strict";
+
+// Regression tests for checks 6-8 in scripts/validate.sh (misospace/ui#52):
+// token closure, class closure, and asset wiring must fail the gate on
+// markup they cannot extract — a var() split across lines, an escaped or
+// empty token name, a class attribute that is single-quoted or split across
+// lines, an asset path that only lives inside an HTML comment — instead of
+// silently skipping it. Each case runs the real scripts/validate.sh against
+// a temporary copy of the repository with one mutation, so the tests exercise
+// the actual CI gate rather than a reimplementation of the checks.
+//
+// Hermetic: no network, no dependencies beyond node:test. The copy's
+// validate.sh runs the test suite itself (check 11); MS_UI_NAMESPACING_FIXTURE
+// tells the copy's namespacing, fallback, and extraction tests to stand down
+// so they do not spawn validate.sh again.
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const REPO = path.join(__dirname, "..");
+
+// True inside a fixture copy: its validate.sh is running this suite, and
+// spawning validate.sh from here would recurse. The real suite never sets it.
+const IN_FIXTURE = Boolean(process.env.MS_UI_NAMESPACING_FIXTURE);
+const t = IN_FIXTURE ? test.skip : test;
+
+// Copy the repository (minus .git) into a fresh temp dir; return its root.
+function makeRepoCopy() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ms-validate-extraction-"));
+  fs.cpSync(REPO, root, {
+    recursive: true,
+    filter: (src) => path.basename(src) !== ".git",
+  });
+  return root;
+}
+
+// Run the copy's validate.sh; return {status, output} with stdout+stderr.
+function runValidate(root) {
+  const result = spawnSync("bash", ["scripts/validate.sh"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, MS_UI_NAMESPACING_FIXTURE: "1" },
+  });
+  return {
+    status: result.status,
+    output: (result.stdout || "") + (result.stderr || ""),
+  };
+}
+
+const PAGE = "reference/index.html";
+
+function readPage(root) {
+  return fs.readFileSync(path.join(root, PAGE), "utf8");
+}
+
+function writePage(root, html) {
+  fs.writeFileSync(path.join(root, PAGE), html);
+}
+
+// Mutate the copy's file and assert the mutation actually applied, so a test
+// cannot pass by editing nothing.
+function mutate(root, rel, from, to) {
+  const file = path.join(root, rel);
+  const before = fs.readFileSync(file, "utf8");
+  const after = before.replace(from, to);
+  assert.notEqual(after, before, `${rel}: mutation did not apply`);
+  fs.writeFileSync(file, after);
+}
+
+t("fails when design CSS references an undefined token through a multi-line var()", () => {
+  const root = makeRepoCopy();
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: var(\n    --ms-no-such-token\n  );\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when the reference page references an undefined token through a multi-line var()", () => {
+  const root = makeRepoCopy();
+  // Split an existing token reference across lines and point it at an
+  // undefined token: a line-based extraction cannot see the reference.
+  mutate(root, PAGE, "var(--ms-border)", "var(\n        --ms-no-such-token\n      )");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(reference\/index\.html:\d+\)/);
+});
+
+t("fails explicitly when a var() name cannot be extracted", () => {
+  const root = makeRepoCopy();
+  // A CSS-escaped name: the scan reports it instead of skipping the use.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: var(--\\6d s-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a custom-property name written with a CSS escape cannot be extracted/
+  );
+});
+
+t("fails when an undefined ms-* class is used through a single-quoted class attribute", () => {
+  const root = makeRepoCopy();
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, "$1\n    <span class='ms-no-such-class'></span>");
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when an undefined ms-* class is used through a class attribute split across lines", () => {
+  const root = makeRepoCopy();
+  // The class value carries a newline: a line-based extraction sees neither
+  // token, the scan sees both.
+  mutate(
+    root,
+    PAGE,
+    /(<body[^>]*class=")([^"]*)(")/,
+    (_m, open, val, close) =>
+      open + val + " ms-no-such-class\n      ms-another-missing" + close
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+  assert.match(output, /ms-another-missing \(reference\/index\.html:\d+\)/);
+});
+
+t("fails explicitly when the page carries markup the scan cannot read", () => {
+  const root = makeRepoCopy();
+  // An element that is never closed: the scan reports it instead of giving
+  // up on the rest of the page. No class on it, so only the PAGE_UNREC
+  // branch fires.
+  fs.appendFileSync(path.join(root, PAGE), '\n<div data-extraction-test="1"');
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /reference\/index\.html:\d+ <div element is never closed/);
+});
+
+t("fails when an asset path appears only inside an HTML comment", () => {
+  const root = makeRepoCopy();
+  const html = readPage(root);
+  // Drop the real load tags. The page header comment still names the assets,
+  // which a substring search counts as loading them.
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  assert.match(mutated, /design\/tokens\.css/, "the comment must still name the asset");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when an undefined token is used through a var() function name written with a CSS escape", () => {
+  const root = makeRepoCopy();
+  // v\61r( decodes to var( in the browser, so the undefined use is real; the
+  // scan decodes the function name instead of only matching the literal "var(".
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: v\\61r(--ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when an undefined token is used through an uppercase VAR()", () => {
+  const root = makeRepoCopy();
+  // CSS function names are ASCII case-insensitive (web-platform-tests
+  // variable-reference-20 is a match test), so VAR( is a var() call.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: VAR(--ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+});
+
+t("passes when an escaped or uppercase var() names a defined token", () => {
+  const root = makeRepoCopy();
+  // The decoder must not raise a false verdict on legitimate escaped or
+  // uppercase spellings of a defined token.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: v\\61r(--ms-primary);\n}\n" +
+      ".ms-extraction-test-upper {\n  color: VAR(--ms-primary);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails explicitly when a class attribute carries an ampersand", () => {
+  const root = makeRepoCopy();
+  // &#109;s-no-such-class is ms-no-such-class to the browser, but the scan
+  // reads the raw value and does not decode character references, so it
+  // reports the ampersand instead of silently passing it.
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    "$1\n    <span class='&#109;s-no-such-class'></span>"
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(
+    output,
+    /reference\/index\.html:\d+ a class attribute value carries an ampersand the scan cannot interpret/
+  );
+});
+
+t("fails explicitly when a style attribute carries an ampersand", () => {
+  const root = makeRepoCopy();
+  // v&#97;r( is var( to the browser after HTML decoding; the scan reports the
+  // ampersand instead of guessing which CSS the browser parses.
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <span style="color: v&#97;r(--ms-primary)"></span>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(
+    output,
+    /reference\/index\.html:\d+ a style attribute value carries an ampersand the scan cannot interpret/
+  );
+});
+
+t("does not read var( inside a dimension token like 9var() as a var() call", () => {
+  const root = makeRepoCopy();
+  // 9var is a dimension token (number + ident unit), not a var() function
+  // call (CSS Syntax 3 4.3.3), so the undefined name is not a real use and
+  // the gate must not raise a false TOKEN_MISSING. This pins the identifier
+  // boundary check: a digit cannot start an identifier, so the scan does not
+  // land on the var( inside 9var(.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: 9var(--ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an asset href contains the path but does not resolve to the asset", () => {
+  const root = makeRepoCopy();
+  // ../design/tokens.css.missing carries the expected path as a substring but
+  // is not the shipped stylesheet, so it must not count as loading it.
+  mutate(root, PAGE, 'href="../design/tokens.css"', 'href="../design/tokens.css.missing"');
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a stylesheet link does not carry rel=stylesheet", () => {
+  const root = makeRepoCopy();
+  // A <link> without rel="stylesheet" does not apply the CSS, so the href
+  // alone must not count as loading the asset.
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/primitives.css" />',
+    '<link href="../design/primitives.css" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/primitives\.css/);
+});
+
+t("fails when the theme.js script is a data block", () => {
+  const root = makeRepoCopy();
+  // type="application/json" is a data block: the browser does not process the
+  // script and never fetches its src, so the theme behavior never loads even
+  // though the tag names the asset. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type="application/json" src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
+});
+
+t("fails when the theme.js script is nomodule", () => {
+  const root = makeRepoCopy();
+  // nomodule runs the script only in user agents without module support; the
+  // reference environment supports modules, so the script never executes and
+  // the theme behavior never loads. Same class as the data block: an attribute
+  // that prevents execution. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script nomodule src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
+});
+
+t("fails when the tokens link tag name carries a suffix", () => {
+  const root = makeRepoCopy();
+  // The tokenizer reads a tag name to the first whitespace, "/", or ">", so
+  // <link.foo> is one tag named "link.foo" — an unknown element, not a
+  // <link>. The browser loads no stylesheet from it, so its href must not
+  // count toward check 8. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link.foo rel="stylesheet" href="../design/tokens.css" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when the theme.js script tag name carries a suffix", () => {
+  const root = makeRepoCopy();
+  // Same class as the link case: <script.foo> is an unknown element, not a
+  // <script>, so the browser never fetches or runs the src. Its content is
+  // markup, not raw text, which the full-name read also gets right.
+  // (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script.foo src="../design/theme.js"></script.foo>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
+});
+
+t("fails when a quote in a tag name hides a comment with a fake asset tag", () => {
+  const root = makeRepoCopy();
+  // The tokenizer's tag name state appends quotes to the name, so
+  // <script"foo"> is one unknown element, not a <script>: its content is
+  // markup, not raw text, and a <!-- --> inside it is a real comment the
+  // browser ignores. The pre-pass and the walker must read the same full
+  // name: stop the name at the quote and the pre-pass switches into raw-text
+  // mode and leaves the comment unstripped, while the walker — reading the
+  // full name, so it treats the content as markup — walks the fake <link>
+  // inside it as a real tag and counts an asset the browser never loads.
+  // (misospace/ui#53 review finding, tag-name class.)
+  mutate(root, PAGE, '<link rel="stylesheet" href="../design/tokens.css" />', "");
+  mutate(
+    root,
+    PAGE,
+    "  </head>",
+    '    <script"foo"><!-- <link rel="stylesheet" href="../design/tokens.css"> --></script.foo>\n  </head>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when an inline script assigns an undefined token through var()", () => {
+  const root = makeRepoCopy();
+  // The browser runs the inline script and resolves var() in its strings the
+  // way it resolves a design .js file's: an undefined use is real, and check
+  // 6 must see it instead of skipping script content.
+  // (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js"></script>\n' +
+      '    <script>document.body.style.color = "var(--ms-no-such-token)";</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(reference\/index\.html:\d+\)/);
+});
+
+t("passes when an inline script uses a defined token", () => {
+  const root = makeRepoCopy();
+  // The scan must not raise a false verdict on a defined token the page
+  // script applies: the use resolves and the gate stays green.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js"></script>\n' +
+      '    <script>document.body.style.color = "var(--ms-border)";</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a data block carries text that looks like a token use", () => {
+  const root = makeRepoCopy();
+  // type="application/json" is a data block: the browser never processes the
+  // script, so its text is data, not code — a var() inside it is not a use
+  // the page makes, the same reason its src never loads in check 8.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js"></script>\n' +
+      '    <script type="application/json">{"c":"var(--ms-no-such-token)"}</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("does not scan the content of a script that carries a src attribute", () => {
+  const root = makeRepoCopy();
+  // The spec fetches a src script from the URL instead of using the element's
+  // child text as the script content, so the browser never runs the inline
+  // text: a var() inside it is not a use the page makes. The fetched file is
+  // scanned as a discovered design .js file instead.
+  // (misospace/ui#53 review note.)
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js">document.title = "var(--ms-no-such-token)";</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a stylesheet is linked behind media that never applies", () => {
+  const root = makeRepoCopy();
+  // media="not all" matches no environment, so the browser never applies the
+  // stylesheet and the page never gets its styles, even though the tag names
+  // the asset. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    'href="../design/tokens.css" />',
+    'href="../design/tokens.css" media="not all" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when the tokens stylesheet link is disabled", () => {
+  const root = makeRepoCopy();
+  // A <link> with a disabled attribute is not applied by the browser,
+  // so it carries no asset even though href and rel match. The check
+  // must fail closed on it, the same way a media that never applies
+  // does. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link rel="stylesheet" href="../design/tokens.css" disabled />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when an undefined class follows a quote in an unquoted attribute value", () => {
+  const root = makeRepoCopy();
+  // A quote inside an unquoted attribute value is a literal character:
+  // the tag ends at the next >, and the span after it is real markup.
+  // A tag collector that treats every quote as opening a quoted value
+  // swallows the span and the gate passes silently. (misospace/ui#53
+  // review finding.)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <div data-x=foo"bar> <span class=\'ms-no-such-class\'></span> "</div>'
+  );
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when the page uses a class defined only in a stylesheet linked behind media that never applies", () => {
+  const root = makeRepoCopy();
+  // The media="not all" link does not apply, so extra.css is not loaded: the
+  // class it defines has no styles on the page and fails as unloaded, the same
+  // way a class defined only in a file the page never links does.
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: #0f172a;\n}\n"
+  );
+  const html = readPage(root);
+  const mutated = html
+    .replace(
+      /(<link[^>]*design\/primitives\.css[^>]*>)/,
+      '$1\n    <link rel="stylesheet" href="../design/extra.css" media="not all">'
+    )
+    .replace(/(<body[^>]*>)/, '$1\n    <span class="ms-extraction-extra"></span>');
+  assert.notEqual(mutated, html, "anchors not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in the reference page are defined only in design CSS the page does not load:/
+  );
+  assert.match(
+    output,
+    /ms-extraction-extra \(reference\/index\.html:\d+\) defined in design\/extra\.css/
+  );
+});
+
+t("passes when the theme.js script declares a JavaScript MIME type with parameters", () => {
+  const root = makeRepoCopy();
+  // text/javascript is a classic script and the MIME parameters are stripped
+  // before the essence match, so the theme loads and the gate stays green —
+  // the fix must not raise a false verdict on a real executable script type.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type="text/javascript; charset=utf-8" src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when the theme.js script is a module", () => {
+  const root = makeRepoCopy();
+  // type="module" is a JavaScript module script: it executes and fetches its
+  // src, so the theme loads and the gate stays green.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type="module" src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a stylesheet is linked with media=all", () => {
+  const root = makeRepoCopy();
+  // media="all" (any case) applies in every environment, so the styles load
+  // and the gate stays green — the fix must not raise a false verdict on a
+  // stylesheet that does apply.
+  const html = readPage(root);
+  const mutated = html
+    .replace(
+      'href="../design/tokens.css" />',
+      'href="../design/tokens.css" media="all" />'
+    )
+    .replace(
+      'href="../design/primitives.css" />',
+      'href="../design/primitives.css" media="ALL" />'
+    );
+  assert.notEqual(mutated, html, "asset links not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when the theme.js script type is the empty string", () => {
+  const root = makeRepoCopy();
+  // type="" is a classic script (HTML Standard 4.12.1), so the theme loads and
+  // the gate stays green — the empty-string branch must not be a false verdict.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type="" src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when the theme.js script type carries surrounding whitespace", () => {
+  const root = makeRepoCopy();
+  // A MIME type is parsed with its surrounding HTTP whitespace stripped, so
+  // type=" text/javascript " is text/javascript: a classic script. The scan
+  // trims the value before the essence match; this pins that trim.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script type=" text/javascript " src="../design/theme.js"></script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a stylesheet media value carries surrounding whitespace", () => {
+  const root = makeRepoCopy();
+  // media=" all " is media="all" once the value is trimmed: the stylesheet
+  // applies and the gate stays green. This pins the media trim.
+  const html = readPage(root);
+  const mutated = html.replace(
+    'href="../design/tokens.css" />',
+    'href="../design/tokens.css" media=" all " />'
+  );
+  assert.notEqual(mutated, html, "tokens link not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined class follows a <!-- inside an attribute value", () => {
+  const root = makeRepoCopy();
+  // "<!--" inside title="..." is attribute text to the browser, but a
+  // comment-open to a pre-pass that is not tag-aware: it eats everything up
+  // to the next "-->", the undefined span below included, and check 7 passes
+  // silently. The tag-aware pre-pass keeps the span, so the class is seen.
+  // (misospace/ui#53 review finding.)
+  const html = readPage(root);
+  const snippet =
+    '\n    <span title="<!--"></span>\n' +
+    '    <span class="ms-no-such-class"></span>\n' +
+    '    <!-- real --><span title="<!--"></span>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//
+  );
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when an undefined token follows a /* inside a CSS string", () => {
+  const root = makeRepoCopy();
+  // content: "/*" is a string, not a comment opener. A stripper that is not
+  // string-aware reads the /* as a comment and swallows the var() below up to
+  // the */ in the next string, hiding the undefined token. (misospace/ui#53
+  // review finding.)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "/*";\n  color: var(--ms-no-such-token);\n  content: "*/";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when a fake asset tag in script text rides a </scriptx> prefix", () => {
+  const root = makeRepoCopy();
+  const html = readPage(root);
+  // Drop the real load tags. The page then carries a script whose text holds
+  // </scriptx> — not a close tag, the browser keeps the element open — plus
+  // fake asset tags. A scanner that ends raw text at the </script prefix reads
+  // the fake tags as markup and counts them; the boundary-aware scanner keeps
+  // them as script text, so check 8 fails. (misospace/ui#53 review finding.)
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const fake =
+    '\n    <script>\n' +
+    '      var t = "</scriptx>";\n' +
+    '      fake <link rel="stylesheet" href="../design/tokens.css"> ' +
+    '<link rel="stylesheet" href="../design/primitives.css"> ' +
+    '<script src="../design/theme.js">\n' +
+    "    </script>\n";
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + fake);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when an undefined token is referenced through a var() argument written with a CSS escape", () => {
+  const root = makeRepoCopy();
+  // \2d\2d decodes to -- in the browser, so var(\2d\2d ms-no-such-token)
+  // references an undefined token. The scan cannot extract an escaped
+  // argument, so it reports the reference instead of silently skipping it.
+  // (misospace/ui#53 review finding.)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: var(\\2d\\2d ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a custom-property name written with a CSS escape cannot be extracted/
+  );
+});
+
+t("fails when an undefined class follows a <!-- inside script text", () => {
+  const root = makeRepoCopy();
+  // "<!--" inside a <script> is script text to the browser, not a comment.
+  // A pre-pass that is not raw-text-aware reads it as a comment open and eats
+  // the markup up to the next "-->", the undefined span below included, and
+  // check 7 passes silently. The raw-text-aware pre-pass keeps the span, so
+  // the class is seen. (misospace/ui#53 review finding.)
+  const html = readPage(root);
+  const snippet =
+    '\n    <script>var t = "<!--";</script>\n' +
+    '    <span class="ms-no-such-class"></span>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//
+  );
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when an undefined token hides between CDO and CDC inside a style element", () => {
+  const root = makeRepoCopy();
+  // <!-- and --> inside a <style> element are CDO/CDC tokens: the CSS parser
+  // ignores them at the top level and keeps the rules between them, so the
+  // undefined var() below is a real use. A pre-pass that reads them as an
+  // HTML comment eats the rule before check 6 scans it. (misospace/ui#53
+  // review finding.)
+  const html = readPage(root);
+  const snippet =
+    '\n    <style><!-- .demo-extraction { color: var(--ms-no-such-token) } --></style>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(reference\/index\.html:\d+\)/);
+});
+
+t("passes when CDO and CDC inside a style element wrap a defined token", () => {
+  const root = makeRepoCopy();
+  // The CDO/CDC fix must not raise a false verdict: a defined token between
+  // the delimiters is a real use that resolves, so the gate stays green.
+  const html = readPage(root);
+  const snippet =
+    '\n    <style><!-- .demo-extraction { color: var(--ms-primary) } --></style>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an asset tag sits inside a template", () => {
+  const root = makeRepoCopy();
+  // Template content is inert: the parser files it into a DocumentFragment
+  // and its link and script tags neither load nor run. Dropping the real
+  // load tags and placing equivalents inside a template must not satisfy
+  // check 8. (misospace/ui#53 review finding.)
+  const html = readPage(root);
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const tpl =
+    '\n    <template>\n' +
+    '      <link rel="stylesheet" href="../design/tokens.css">\n' +
+    '      <link rel="stylesheet" href="../design/primitives.css">\n' +
+    '      <script src="../design/theme.js"></script>\n' +
+    "    </template>\n";
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + tpl);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when asset tags sit inside a nested template", () => {
+  const root = makeRepoCopy();
+  // Depth tracking, not a single flag: a template nested in a template is
+  // still inert, so its asset tags must not count either.
+  const html = readPage(root);
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const tpl =
+    '\n    <template>\n      <template>\n' +
+    '        <link rel="stylesheet" href="../design/tokens.css">\n' +
+    "      </template>\n" +
+    "    </template>\n";
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + tpl);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a template element is never closed", () => {
+  const root = makeRepoCopy();
+  // An unclosed template leaves the rest of the document inert, and the
+  // scan cannot know where the author meant it to end: report it instead
+  // of guessing. The real asset tags live in <head>, before the template,
+  // so only the PAGE_UNREC branch fires.
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, "$1\n    <template>\n");
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /reference\/index\.html:\d+ <template element is never closed/);
+});
+
+t("fails when a theme.js script tag hides inside an unfinished end tag", () => {
+  const root = makeRepoCopy();
+  // </template<script src=...> is one end tag to the browser: the end-tag
+  // name runs past the "<" to the first whitespace, so it names no element
+  // and is ignored — the script never loads. A scanner that reads the tag
+  // inside it as markup counts the asset.
+  const html = readPage(root);
+  let mutated = html.replace(
+    /\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/,
+    ""
+  );
+  assert.notEqual(mutated, html, "theme.js script tag not found");
+  const snippet = '\n    </template<script src="../design/theme.js">\n';
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + snippet);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/theme\.js/);
+});
+
+t("fails when a stray quote in an end tag would swallow the markup after it", () => {
+  const root = makeRepoCopy();
+  // </div foo=bar"baz> is one end tag to the browser: inside an unquoted
+  // attribute value the " is just a character, and the tag ends at the
+  // first >. A finish scan that reads any " as opening a quoted value
+  // desyncs, swallows the span below, and check 7 passes silently.
+  const html = readPage(root);
+  const snippet =
+    '\n    </div foo=bar"baz> " <span class="ms-no-such-class"></span>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//
+  );
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("passes when a closed template carries inert markup and the real assets load", () => {
+  const root = makeRepoCopy();
+  // A well-formed, closed <template> must not disturb the gate: its
+  // content is inert, the real asset tags are outside it, and a defined
+  // class used inside it still resolves.
+  const html = readPage(root);
+  const snippet =
+    '\n    <template><span class="ms-badge"></span></template>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a stray </template> appears with no template open", () => {
+  const root = makeRepoCopy();
+  // An end tag for an element that was never open is ignored by the
+  // browser; the scan must not raise a verdict or mis-track depth.
+  const html = readPage(root);
+  const snippet = "\n    </template>\n";
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an end tag with a stray = before any attribute name swallows markup", () => {
+  const root = makeRepoCopy();
+  // </div ="a> is one end tag to the browser: "=" with no attribute name
+  // before it is a parse error that starts a name, so the " is a name
+  // character and the tag closes at the first >. A state machine that
+  // opens a quoted value on that = swallows the span below and check 7
+  // passes silently.
+  const html = readPage(root);
+  const snippet =
+    '\n    </div ="a> <span class="ms-no-such-class">x</span>\n';
+  const mutated = html.replace(/(<body[^>]*>)/, "$1" + snippet);
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//
+  );
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when an unterminated end tag swallows the markup after it", () => {
+  const root = makeRepoCopy();
+  // A quoted attribute value that never closes runs to the end of the
+  // document: the browser never emits the end tag and loads nothing after
+  // it. The scan must report the unfinished end tag instead of degrading
+  // to text and counting the swallowed script tag as a real load.
+  const html = readPage(root);
+  let mutated = html.replace(
+    /\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/,
+    ""
+  );
+  assert.notEqual(mutated, html, "theme.js script tag not found");
+  mutated +=
+    '\n</template foo="unterminated\n<script src=../design/theme.js></script>\n';
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /end tag is never finished/);
+});
+
+t("fails when an asset tag sits inside raw-text element content", () => {
+  const root = makeRepoCopy();
+  // iframe/xmp/noscript content is text to the HTML tokenizer, not markup:
+  // a link tag inside it never loads. The same raw-text class the style fix
+  // belongs to must not let an inert tag satisfy check 8.
+  const html = readPage(root);
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const inert =
+    '\n    <xmp><link rel="stylesheet" href="../design/tokens.css"></xmp>\n' +
+    '    <noscript><link rel="stylesheet" href="../design/primitives.css"></noscript>\n' +
+    '    <iframe src="about:blank"><link rel="stylesheet" href="../design/tokens.css"></iframe>\n';
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + inert);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a base href element would resolve the asset URLs elsewhere", () => {
+  const root = makeRepoCopy();
+  // <base href="/other/"> sets the document base URL: the browser parses the
+  // asset hrefs against /other/, not the page directory, so the literal path
+  // comparisons no longer describe what loads. The scan reports the element
+  // instead of guessing. (misospace/ui#53 review finding.)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<link[^>]*design\/tokens\.css[^>]*>)/,
+    '<base href="/other/">\n    $1'
+  );
+  assert.notEqual(mutated, html, "tokens link not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /reference\/index\.html:\d+ a <base href> element/);
+});
+
+t("fails when a base href element sits inside a template", () => {
+  const root = makeRepoCopy();
+  // The walk scans template content for uses because a clone would activate
+  // them; a cloned base element would set the document base URL the same
+  // way, so the verdict fires there too.
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <template><base href="/other/"></template>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /reference\/index\.html:\d+ a <base href> element/);
+});
+
+t("passes when a base element carries only target", () => {
+  const root = makeRepoCopy();
+  // The frozen base URL comes from the first base element with an href
+  // content attribute (HTML Standard 4.2.3): a target-only base sets no
+  // base URL, so the gate must not raise a false verdict.
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <base target="_blank">');
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a new design CSS file references an undefined token", () => {
+  const root = makeRepoCopy();
+  // Discovery, not a fixed list: a CSS file that is not one of the two named
+  // assets is scanned too, so its var() uses must close. A scan that reads a
+  // hard-coded set leaves the file unscanned and the gate passes silently.
+  // (misospace/ui#53 review finding.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: var(\n    --ms-no-such-token\n  );\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.css:\d+\)/);
+});
+
+t("passes when a new design CSS file uses only defined tokens", () => {
+  const root = makeRepoCopy();
+  // The discovery scan must not raise a false verdict: a new CSS file that
+  // uses a defined token keeps the gate green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: var(--ms-primary);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a design JS file hides an undefined token behind JS line comments", () => {
+  const root = makeRepoCopy();
+  // A /* inside a JS line comment is not a block comment: the assignment
+  // between the two // lines executes, so its var() must be scanned. A
+  // CSS-style stripper that treats the /* and */ as a block comment
+  // swallows the use and the gate passes silently. (misospace/ui#53 review
+  // finding.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    "// /*\nel.style.color = `var(\n  --ms-no-such-token\n)`;\n// */\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a design JS file uses only defined tokens behind JS line comments", () => {
+  const root = makeRepoCopy();
+  // The // lines must be dropped without raising a false verdict: a
+  // defined token in executable code between them keeps the gate green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    "// /*\nel.style.color = `var(--ms-primary)`;\n// */\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when the page uses a class defined only in a design CSS file it does not load", () => {
+  const root = makeRepoCopy();
+  // A class defined only in an extra design CSS file the page does not link
+  // renders unstyled: the scan reports it as defined only in CSS the page
+  // does not load, instead of passing the class without its styles.
+  // (misospace/ui#53 review finding.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: #0f172a;\n}\n"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <span class="ms-extraction-extra"></span>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: ms-\* classes used in the reference page are defined only in design CSS the page does not load:/
+  );
+  assert.match(
+    output,
+    /ms-extraction-extra \(reference\/index\.html:\d+\) defined in design\/extra\.css/
+  );
+});
+
+t("passes when the page loads a new design CSS file that defines the class it uses", () => {
+  const root = makeRepoCopy();
+  // The loaded-stylesheet rule must not raise a false verdict: once the page
+  // links the extra CSS file, the class it defines resolves and the gate
+  // stays green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.css"),
+    ".ms-extraction-extra {\n  color: #0f172a;\n}\n"
+  );
+  const html = readPage(root);
+  const mutated = html
+    .replace(
+      /(<link[^>]*design\/primitives\.css[^>]*>)/,
+      '$1\n    <link rel="stylesheet" href="../design/extra.css">'
+    )
+    .replace(
+      /(<body[^>]*>)/,
+      '$1\n    <span class="ms-extraction-extra"></span>'
+    );
+  assert.notEqual(mutated, html, "anchors not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a new design JS file references an undefined token", () => {
+  const root = makeRepoCopy();
+  // The theme script is scanned because its strings can carry CSS; a new JS
+  // file under design/ is scanned the same way, by discovery.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'window.msExtraction = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when design/ carries a file the scan cannot read", () => {
+  const root = makeRepoCopy();
+  // Fail closed on a design file type the scan cannot read: an SVG or HTML
+  // file under design/ could carry a var() use in a style attribute that
+  // this scan never sees, so the gate fails on the file instead.
+  fs.writeFileSync(
+    path.join(root, "design/notes.md"),
+    "# Extraction notes\n\nNo tokens here.\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design\/ carries a file the scan cannot read:/);
+  assert.match(output, /design\/notes\.md a design file the scan cannot read/);
+});
+
+t("fails when a design CSS file in a subdirectory references an undefined token", () => {
+  const root = makeRepoCopy();
+  // Discovery is recursive: a CSS file under a design/ subdirectory is
+  // enumerated and scanned like a top-level one.
+  fs.mkdirSync(path.join(root, "design/nested"));
+  fs.writeFileSync(
+    path.join(root, "design/nested/extra.css"),
+    ".ms-extraction-nested {\n  color: var(--ms-no-such-token);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/nested\/extra\.css:\d+\)/);
+});
+
+t("fails when a design file cannot be read", () => {
+  const root = makeRepoCopy();
+  // A dangling symlink is enumerated by discovery but cannot be read; its
+  // content could carry a var() use the scan never sees. Reading it as
+  // empty would pass the gate without a verdict, so the scan reports the
+  // file instead.
+  fs.symlinkSync(
+    "/nonexistent/misospace-ui-extraction-target.css",
+    path.join(root, "design/dangling.css")
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design\/ carries a file the scan cannot read:/);
+  assert.match(output, /design\/dangling\.css a design file the scan cannot read/);
+});
+
+t("fails when a var() name carries non-ASCII identifier characters", () => {
+  const root = makeRepoCopy();
+  // --ms-primaryé is a distinct token from --ms-primary: a browser reads the
+  // non-ASCII byte as part of the identifier, so the undefined use is real.
+  // A scan that stops at the first non-ASCII byte records the defined
+  // --ms-primary and passes the use silently. (misospace/ui#53 review
+  // finding.)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: var(--ms-primaryé);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-primaryé \(design\/primitives\.css:\d+\)/);
+});
+
+t("passes when a non-ASCII token is defined and used", () => {
+  const root = makeRepoCopy();
+  // The full-identifier read must not raise a false verdict: a token whose
+  // name carries a non-ASCII character, defined in tokens.css and used in
+  // the design CSS, resolves and the gate stays green.
+  fs.appendFileSync(
+    path.join(root, "design/tokens.css"),
+    "\n:root {\n  --ms-extraction-primaryé: #0f172a;\n}\n"
+  );
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: var(--ms-extraction-primaryé);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a non-ASCII ms-* class is defined and used", () => {
+  const root = makeRepoCopy();
+  // The defined-class read carries non-ASCII bytes too, the same identifier
+  // characters the token read uses: a class defined in the design CSS and
+  // used on the page resolves, and the gate stays green.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-primaryé {\n  color: #0f172a;\n}\n"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <span class="ms-extraction-primaryé"></span>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a var() inside a quoted CSS string names an undefined token", () => {
+  const root = makeRepoCopy();
+  // A var() inside a "..." or '...' string is string content, not a use:
+  // the gate must not report the undefined name. (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)";\n  content: \'var(--ms-no-such-token)\';\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an escaped quote inside a string precedes a var() in the string", () => {
+  const root = makeRepoCopy();
+  // An escaped quote does not close the string, so the var() text after it
+  // is still string content. (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "a \\" var(--ms-no-such-token)";\n  content: \'a \\\' var(--ms-no-such-token)\';\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a real undefined token follows a string naming an undefined token", () => {
+  const root = makeRepoCopy();
+  // The string use is ignored, but skipping the string must not swallow
+  // the real var() after it. The real use carries a distinct name so the
+  // verdict proves the real use, not the string, was detected.
+  // (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)";\n  color: var(--ms-no-such-token-after-string);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token-after-string \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when a real undefined token follows a multi-line string naming an undefined token", () => {
+  const root = makeRepoCopy();
+  // An unescaped newline ends the first string as a bad-string token, so
+  // the var() on the next line and the real var() after the closing quote
+  // are both scanned, not swallowed into one multi-line string.
+  // (misospace/ui#54, #61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)\n    var(--ms-no-such-token)";\n  color: var(--ms-no-such-token-after-multiline);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  // The next-line var() itself, not only the one after the closing quote:
+  // pinning both stops a fix that still swallows the next line passing.
+  assert.match(output, /--ms-no-such-token \(design\/primitives\.css:\d+\)/);
+  assert.match(output, /--ms-no-such-token-after-multiline \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails explicitly when a string is still open at end of file", () => {
+  const root = makeRepoCopy();
+  // No trailing newline: the string runs to end of text, not to a
+  // newline, so it is unterminated and reported (the trailing-newline
+  // element split() leaves must not be mistaken for a newline that
+  // already ended it).
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "never closed'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a string is never closed/
+  );
+});
+
+t("fails when an undefined token follows a bad-string terminated by a newline", () => {
+  const root = makeRepoCopy();
+  // The first "oops string ends at the newline, so the var() after it is
+  // a real use, not string content paired with the quote before "abc".
+  // (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "oops\n; color: var(--ms-missing); content: "abc"; x: "oops\n; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  // Both "oops strings end at a newline, so neither is unterminated.
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("passes when a backslash escapes the newline continuing a string past a var()", () => {
+  const root = makeRepoCopy();
+  // A backslash at end of line escapes the newline, so the string
+  // continues and both var() texts stay string content.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "var(--ms-no-such-token)\\\n    var(--ms-no-such-token)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an escaped form feed before a line feed ends the string", () => {
+  const root = makeRepoCopy();
+  // An escaped FF is one newline, so the LF after it is a second,
+  // unescaped newline: the string ends there. The /* on the next line
+  // is a comment and the var() after it is a real use, not string
+  // content paired with the quote before "x". (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "a\\\f\n/* " */ color: var(--ms-missing); content: "x"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("passes when a backslash escapes the CR of a CRLF continuing a string", () => {
+  const root = makeRepoCopy();
+  // A backslash before CR escapes the whole CRLF newline, so the
+  // string continues and both var() texts stay string content.
+  // (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { content: "var(--ms-no-such-token)\\\r\n var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails explicitly when a comment opens after a bad-string terminated by a form feed", () => {
+  const root = makeRepoCopy();
+  // FF is a newline too: the string ends there, so the /* after it
+  // opens a comment (never closed) instead of string content.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "oops\f  /* never closed\n  color: var(--ms-primary);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a \/\* comment is never closed/
+  );
+});
+
+t("fails explicitly when a comment opens after a bad-string terminated by a newline", () => {
+  const root = makeRepoCopy();
+  // The /* on the next line is a comment opener, not string content:
+  // the comment never closes, so the gate reports it instead of treating
+  // the rest of the file as one unterminated string.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-extraction-test {\n  content: "oops\n  /* never closed\n  color: var(--ms-primary);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: the token check cannot extract these var\(\) references:/);
+  assert.match(
+    output,
+    /design\/primitives\.css:\d+ a \/\* comment is never closed/
+  );
+});
+
+t("fails when an undefined token follows an escaped double quote in a custom-property name", () => {
+  const root = makeRepoCopy();
+  // \" is an escaped quote: part of the custom-property name, not a string
+  // opener. Pairing the two escaped quotes as a string swallowed the real
+  // var() between them. (misospace/ui#61 review)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { --ms-foo\\": var(--ms-missing); --ms-bar\\": 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("fails when an undefined token follows an escaped single quote in a custom-property name", () => {
+  const root = makeRepoCopy();
+  // Same class as the double-quote case, for the single-quote string form.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-x { --ms-foo\\': var(--ms-missing); --ms-bar\\': 1; }\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("fails when an undefined token follows an escaped quote after a digit", () => {
+  const root = makeRepoCopy();
+  // 9\" is a dimension-like token: the backslash escapes the quote, so it
+  // is not a string opener. The scan reached the quote after skipping the
+  // backslash as a mid-identifier continuation and paired the two quotes.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { 9\\": var(--ms-missing); 9\\": 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("fails when an undefined token follows an escaped comment opener in a custom-property name", () => {
+  const root = makeRepoCopy();
+  // \/* is an escaped slash plus a star, not a comment opener: the stripper
+  // read it as /* and reported an unclosed comment instead of scanning the
+  // real var().
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { --ms-foo\\/*: var(--ms-missing); }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+  assert.doesNotMatch(output, /a \/\* comment is never closed/);
+});
+
+t("passes when a doubled backslash before a quote opens a real string", () => {
+  const root = makeRepoCopy();
+  // \\ is an escaped backslash, so the quote after it is a real string
+  // opener: the var() text inside the string is string content, not a use.
+  // A scan that skips the second backslash as escaping the quote reports
+  // a false missing token. (misospace/ui#61 review, reviewer finding)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { 9\\\\": var(--ms-missing); 9\\\\": 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a hex escape for a quote in a custom-property name", () => {
+  const root = makeRepoCopy();
+  // \22 decodes to a quote but carries no literal quote character, so it
+  // is part of the name and the var() after it is a real use.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { --ms-foo\\22: var(--ms-missing); --ms-bar\\22: 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when a var() function name is split by a hex escape and its terminating space", () => {
+  const root = makeRepoCopy();
+  // \76 followed by its terminating space decodes to v, so \76 ar( is a
+  // var() call: the backslash handling must not consume the escape and
+  // then read only the remaining ar( as the identifier.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    "\n.ms-extraction-test {\n  color: \\76 ar(--ms-missing);\n}\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(design\/primitives\.css:\d+\)/);
+});
+
+t("passes when an escaped quote in a custom-property name precedes a defined token", () => {
+  const root = makeRepoCopy();
+  // The escape handling must not raise a false verdict: the names stay
+  // --ms- prefixed once decoded and the var() names a defined token.
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x { --ms-foo\\": color: var(--ms-primary); --ms-bar\\": 1; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows an escaped quote in a style element", () => {
+  const root = makeRepoCopy();
+  // Style-element content runs through the same strip_css_comments and
+  // scan_css pair as design CSS, so the escaped quote there is not a
+  // string opener either. (misospace/ui#61 review)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <style>.demo-extraction { 9\\": var(--ms-missing); 9\\": 1; }</style>\n'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-missing \(reference\/index\.html:\d+\)/);
+  assert.doesNotMatch(output, /a string is never closed/);
+});
+
+t("fails when a stylesheet link's rel is preceded by a digit", () => {
+  const root = makeRepoCopy();
+  // Attribute names run to whitespace, /, or = in the tokenizer: 1rel is
+  // one attribute named "1rel", not rel. A parser that skips characters
+  // that cannot start its name pattern reads rel and counts the asset
+  // the browser never loads. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link 1rel="stylesheet" href="../design/tokens.css" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a stylesheet link's rel is preceded by an equals sign", () => {
+  const root = makeRepoCopy();
+  // An = in before-attribute-name state starts an attribute named "=rel",
+  // not rel: the link has no rel and does not apply the stylesheet.
+  // (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link =rel="stylesheet" href="../design/tokens.css" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a class is defined only inside a CSS comment", () => {
+  const root = makeRepoCopy();
+  // A selector that appears only in a comment is not a definition: the
+  // class used on the page has no rule and must fail check 7. (misospace/
+  // ui#53 review finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    "/* .ms-comment-only { color: red; } */\n.ms-btn {"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-comment-only"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-comment-only \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when a class appears only inside a quoted CSS declaration value", () => {
+  const root = makeRepoCopy();
+  // A .ms-* name inside a string is not a selector: the class used on
+  // the page has no rule and must fail check 7. (misospace/ui#53 review
+  // finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    '.ms-btn { content: ".ms-string-only"; }\n.ms-btn {'
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-string-only"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-string-only \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when a token is defined only inside a CSS comment in tokens.css", () => {
+  const root = makeRepoCopy();
+  // A declaration inside a multi-line comment is not a definition: a
+  // var() use of the name must fail check 6. (misospace/ui#53 review
+  // finding.)
+  mutate(
+    root,
+    "design/tokens.css",
+    ":root {",
+    "/*\n--ms-comment-only: #000;\n*/\n:root {"
+  );
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    ".ms-comment-token { color: var(--ms-comment-only); }\n.ms-btn {"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-comment-only \(design\/primitives\.css:\d+\)/);
+});
+
+t("fails when a required asset carries an integrity attribute", () => {
+  const root = makeRepoCopy();
+  // The gate cannot verify an SRI hash, so an asset carrying integrity
+  // metadata fails closed: a wrong hash would make the browser reject
+  // the asset, and the scan cannot tell a right one from a wrong one.
+  // (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link rel="stylesheet" href="../design/tokens.css" integrity="sha384-deadbeef" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when a class appears only mid-string in a CSS declaration value", () => {
+  const root = makeRepoCopy();
+  // A .ms-* name inside a quoted string is not a selector, even when
+  // it is not at the start of the string. (misospace/ui#53 review
+  // finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    '.ms-btn { content: "example .ms-midstring"; }\n.ms-btn {'
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-midstring"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-midstring \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when a class appears only as a custom-property value", () => {
+  const root = makeRepoCopy();
+  // A .ms-* name inside a rule block is a declaration value, not a
+  // selector. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    ".ms-btn { --ms-example: .ms-value-only; }\n.ms-btn {"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-value-only"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-value-only \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when a class appears only in an at-rule selector condition", () => {
+  const root = makeRepoCopy();
+  // @supports selector(...) tests a selector; it does not define the
+  // class. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    "@supports selector(.ms-prelude-only) { .ms-btn { color: red; } }\n.ms-btn {"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-prelude-only"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-prelude-only \(reference\/index\.html:\d+\)/);
+});
+
+t("passes a clean repo", () => {
+  const root = makeRepoCopy();
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined in tokens\.css/);
+  assert.match(output, /ok: all ms-\* classes used in the reference page are defined/);
+  assert.match(output, /ok: reference page loads the shipped assets/);
+});

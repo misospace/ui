@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # CI-equivalent checks for misospace/ui. Mirrors .github/workflows/ci.yaml.
-# Dependency-free: bash + grep/sed/sort/comm/awk/find; the JSON/version checks
+# Dependency-free: bash + grep/sed/sort/awk/find; the JSON/version checks
 # run on python3 (stdlib only) or node, whichever is present — both are
 # preinstalled on CI runners. Locally, they warn + skip only when neither is.
 #
@@ -126,14 +126,33 @@ function lineof(css, pos,   tmp, c) {
 }
 
 # Strip /* */ comments, keeping every line (and so every line number) intact.
-function strip_comments(css,   out, n, lines, i, line, s, d, in_c) {
+# Strings are preserved, as in strip_css_comments: a /* or */ inside a "..."
+# or '...' string is string content, not a comment delimiter, and a backslash
+# inside a string escapes the next character. Without this, content: "/*" in
+# the shipped CSS would open a comment and hide every selector after it. An
+# unescaped newline ends a string (a bad-string token): the next line starts
+# outside it, so a /* there is a comment again. Only a backslash escaping the
+# newline itself — at end of line, or before a CR at end of line (the
+# first half of the CRLF newline) — continues the string across lines. A
+# backslash outside a string escapes the next character too (CSS Syntax 3
+# 4.3.7): an escaped quote is an identifier character, not a string opener,
+# and an escaped /* does not open a comment.
+function strip_comments(css,   out, n, lines, i, last, line, s, d, in_c, in_s, esc, esc_nl, c, hexn) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
+  in_s = ""
+  esc = 0
+  esc_nl = 0
+  # The last real line: split() leaves an empty final element for a
+  # trailing newline, which is not a line of its own.
+  last = n
+  if (last > 0 && lines[last] == "") last--
   for (i = 1; i <= n; i++) {
     line = lines[i]
     s = ""
     while (length(line) > 0) {
+      c = substr(line, 1, 1)
       if (in_c) {
         d = index(line, "*/")
         if (d == 0) {
@@ -142,17 +161,87 @@ function strip_comments(css,   out, n, lines, i, line, s, d, in_c) {
           line = substr(line, d + 2)
           in_c = 0
         }
-      } else {
-        d = index(line, "/*")
-        if (d == 0) {
-          s = s line
-          line = ""
+      } else if (in_s != "") {
+        if (esc) {
+          s = s c
+          esc = 0
+          # Only an escaped CR at end of line keeps the string open:
+          # it is the first half of the CRLF newline the \n separator
+          # completes. An escaped FF is its own newline, so the \n
+          # after it is a second, unescaped newline that ends it.
+          esc_nl = (c == "\r")
+          line = substr(line, 2)
+        } else if (c == "\r" || c == "\f") {
+          # A CR or FF inside a split line is a newline too: unescaped,
+          # it ends the string here, as the \n separator below does.
+          s = s c
+          in_s = ""
+          esc_nl = 0
+          line = substr(line, 2)
+        } else if (c == "\\") {
+          s = s c
+          esc = 1
+          esc_nl = 0
+          line = substr(line, 2)
+        } else if (c == in_s) {
+          s = s c
+          in_s = ""
+          esc_nl = 0
+          line = substr(line, 2)
         } else {
-          s = s substr(line, 1, d - 1)
-          line = substr(line, d + 2)
-          in_c = 1
+          s = s c
+          esc_nl = 0
+          line = substr(line, 2)
         }
+      } else if (c == "\\") {
+        # Copy the escape whole — up to six hex digits plus one terminating
+        # whitespace, or a single character — so the escaped character is
+        # never re-read as a quote or a comment opener. A backslash at end
+        # of line escapes nothing in this line (a backslash-newline is not
+        # a valid escape), so the next line starts unescaped.
+        s = s c
+        line = substr(line, 2)
+        if (length(line) > 0) {
+          if (substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+            hexn = 0
+            while (hexn < 6 && length(line) > 0 && substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+              hexn++
+            }
+            if (length(line) > 0 && substr(line, 1, 1) ~ /[[:space:]]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+            }
+          } else {
+            s = s substr(line, 1, 1)
+            line = substr(line, 2)
+          }
+        }
+      } else if (c == "\"" || c == "'") {
+        s = s c
+        in_s = c
+        line = substr(line, 2)
+      } else if (substr(line, 1, 2) == "/*") {
+        line = substr(line, 3)
+        in_c = 1
+      } else {
+        s = s c
+        line = substr(line, 2)
       }
+    }
+    # Only a line before the last real line has a following line to
+    # end a string at: a string still open on the last real line is
+    # unterminated (fail closed — callers reconstruct every line with
+    # a trailing \n, so that newline cannot be told from a real one).
+    # The line's newline ends an open string unless a backslash escaped
+    # that newline (esc, or a CR escaped just above — an escaped FF is
+    # its own newline, so the \n after it ends the string): an unescaped
+    # newline is a bad-string token, not a continuation.
+    if (i < last) {
+      if (in_s != "" && !esc && !esc_nl) in_s = ""
+      esc = 0
+      esc_nl = 0
     }
     out = out s "\n"
   }
@@ -368,28 +457,1267 @@ $namespacing_violations"
 fi
 ok "design CSS selectors and custom properties are namespaced"
 
-# 6. Token closure: every --ms-* custom property used anywhere in design/ or
-#    the reference page is defined in design/tokens.css.
-used_tokens="$(grep -rhoE 'var\(--ms-[A-Za-z0-9_-]+' design/ reference/ | sed 's/^var(//' | LC_ALL=C sort -u)"
-defined_tokens="$(grep -hoE '^[[:space:]]*--ms-[A-Za-z0-9_-]+:' design/tokens.css | sed 's/^[[:space:]]*//; s/:$//' | LC_ALL=C sort -u)"
-missing_tokens="$(comm -23 <(printf '%s\n' "$used_tokens") <(printf '%s\n' "$defined_tokens"))"
-[ -z "$missing_tokens" ] || fail "undefined tokens used:
-$missing_tokens"
+# 6-8. Token closure, class closure, and asset wiring share one scan: the
+#    shipped design files — discovered under design/ instead of hard-coded —
+#    and the reference page are read the way a browser reads markup. HTML and
+#    CSS comments are stripped first, tags may span lines and
+#    carry any attributes (quoted values are consumed whole), tag names run to
+#    the first whitespace, "/", or ">" the way the tokenizer reads them (so
+#    <link.foo> is an unknown element, not a <link>), class lists are
+#    matched token by token, var() function names are decoded from CSS
+#    escapes and matched case-insensitively, raw-text element content (script,
+#    style, textarea, title, xmp, iframe, noembed, noframes, noscript,
+#    plaintext) is text and not markup — style content included, so its
+#    <!-- --> CDO/CDC tokens stay for the CSS scan — script content of a
+#    script the browser runs is scanned for var() uses the way a design .js
+#    file is (a data block or nomodule script carries data, not code), and
+#    template content is inert. The scan prints one verdict line per
+#    finding:
+#      TOKEN_MISSING <name> <file>:<line>   an --ms-* use with no definition
+#      TOKEN_UNREC <file>:<line> <detail>   a var() the scan cannot extract
+#      CLASS_MISSING <name> <file>:<line>  an ms-* use with no definition
+#      CLASS_UNLOADED <name> <file>:<line> <files>  an ms-* use defined only
+#        in CSS files the page does not load
+#      PAGE_UNREC <file>:<line> <detail>    markup the scan cannot read
+#      DESIGN_UNREC <file> <detail>         a design file the scan cannot read
+#      ASSET <tokens|primitives|theme>      the page loads that asset
+#    Markup the scan cannot extract — a var() split across lines, an escaped
+#    or empty token name, an element or comment that is never closed, a class
+#    or style attribute carrying HTML character references — is reported, not
+#    skipped, so markup drift fails the gate instead of passing it silently.
+#    A design file of a type the scan cannot read — anything but .css or .js —
+#    is reported the same way: its content could carry a var() use the scan
+#    never sees.
+#    An asset counts only when a real <link rel="stylesheet" href> or
+#    <script src> outside any <template> carries the exact page-relative path
+#    of the shipped file AND the browser would actually apply or run it: a
+#    link whose media never applies (only an absent or "all" media counts), a
+#    script whose type is a data block or that is nomodule (never executed in a
+#    module-supporting browser), a value that merely contains the path, or a
+#    tag inside inert template content does not count. tests/
+#    validate-extraction.test.js is the regression coverage for all three
+#    checks.
+#    A class used on the page must carry styles on the page: the defined-class
+#    set is the shipped CSS, but a class defined only in a design CSS file
+#    the page does not link fails check 8 as unloaded — the contributing
+#    files must be wired into the page. And a <base href> element sets the
+#    document base URL the browser parses the page's relative URLs against,
+#    so the scan reports it as PAGE_UNREC instead of comparing literal paths
+#    the browser would resolve elsewhere.
+# The design files are discovered, not hard-coded: every non-directory entry
+# under design/ reaches the scan, one path per line, so a file added to
+# design/ is scanned from the day it lands. The list travels through the
+# environment, not awk -v, which would process backslashes in a path.
+if ! design_files="$(find design '!' -type d | LC_ALL=C sort)"; then
+  fail "cannot list the files under design/"
+fi
+if [ -z "$design_files" ]; then
+  fail "no files found under design/"
+fi
+if ! scan="$(MS_UI_DESIGN_FILES="$design_files" awk -v tokens=design/tokens.css -v page=reference/index.html -f - <<'AWK'
+function line_of(text, pos,   c, k) {
+  k = 1
+  for (c = 1; c < pos; c++)
+    if (substr(text, c, 1) == "\n") k++
+  return k
+}
+
+# Sort arr[1..n] ascending, so the failure message is deterministic.
+function isort(arr, n,   i, j, key) {
+  for (i = 2; i <= n; i++) {
+    key = arr[i]
+    j = i - 1
+    while (j >= 1 && arr[j] > key) {
+      arr[j + 1] = arr[j]
+      j--
+    }
+    arr[j + 1] = key
+  }
+}
+
+# Read a whole file. rf_error is set to 1 when the file cannot be read —
+# getline returns -1 on an error (an unreadable file, a dangling symlink, a
+# directory), not 0 — so a caller that must not mistake "broken" for "empty"
+# can check it. A caller that ignores rf_error still fails closed:
+# design/tokens.css is read again by the classification loop, which reports
+# an unreadable design file as DESIGN_UNREC before the checks run, and an
+# unreadable reference page leaves check 8 with no asset verdicts to count.
+function readfile(path, line, s, rc) {
+  s = ""
+  rf_error = 0
+  while (1) {
+    rc = getline line < path
+    if (rc <= 0) break
+    s = s line "\n"
+  }
+  if (rc < 0) rf_error = 1
+  close(path)
+  return s
+}
+
+# Position of the close tag of a raw-text element: "</" name followed by a
+# boundary — whitespace, "/", ">", or the end of the text — the way a browser
+# tokenizes it. "</scriptx" is not a close tag for <script>: the tag name keeps
+# going. Returns the position of the "<", or 0 when the text carries no close
+# tag for the element.
+function find_raw_close(text, from, name,   low, k, pos, sb, bc) {
+  low = tolower(text)
+  pos = 0
+  sb = from
+  while (sb <= length(text)) {
+    k = index(substr(low, sb), "</" name)
+    if (k == 0) break
+    pos = sb + k - 1
+    bc = substr(low, pos + 2 + length(name), 1)
+    if (bc == "" || bc ~ /[[:space:]]/ || bc == "/" || bc == ">") return pos
+    sb = pos + 1
+  }
+  return 0
+}
+
+# Strip HTML comments, keeping every newline inside them so reported line
+# numbers stay file-absolute. An unterminated comment swallows the rest of the
+# file; that is reported, not silently dropped. The pre-pass is tag-aware: it
+# tracks when it is inside a tag and inside a quoted attribute value, so a
+# "<!--" there is attribute text, not a comment open. Only a "<!--" in text
+# between tags opens a comment. Without this, title="<!--" would eat the
+# markup that follows it up to the next "-->" and let an undefined class slip
+# through check 7. It is raw-text-aware: the content of every element whose
+# content the HTML tokenizer treats as text (script, style, textarea, title,
+# xmp, iframe, noembed, noframes, noscript, plaintext) is copied as-is, so a
+# "<!--" in style content — a CDO token the CSS parser ignores, not a comment
+# — cannot eat the rules that follow it before check 6 scans them.
+function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j, nl, cstart, raw, tagname, name_done, rtpos, gt, seglen, tl) {
+  out = ""
+  n = length(html)
+  i = 1
+  in_tag = 0
+  in_q = ""
+  raw = ""
+  tagname = ""
+  name_done = 0
+  while (i <= n) {
+    c = substr(html, i, 1)
+    if (raw != "") {
+      # Inside a raw-text element the content is text, not markup: a "<!--"
+      # here is content, not a comment open. Copy it as-is until a valid close
+      # tag, mirroring the main parser's boundary-aware close-tag search, so a
+      # "<!--" in script or style text cannot eat the markup that follows the
+      # element. The main parser reports an unclosed element.
+      if (raw == "plaintext") {
+        # <plaintext> has no close tag: the browser consumes the rest of the
+        # document as text. Copy it and stop.
+        out = out substr(html, i)
+        i = n + 1
+        continue
+      }
+      rtpos = find_raw_close(html, i, raw)
+      if (rtpos == 0) {
+        out = out substr(html, i)
+        i = n + 1
+      } else {
+        gt = index(substr(html, rtpos), ">")
+        if (gt == 0) {
+          out = out substr(html, i)
+          i = n + 1
+        } else {
+          seglen = rtpos + gt - i
+          out = out substr(html, i, seglen)
+          i = i + seglen
+          raw = ""
+        }
+      }
+      continue
+    }
+    if (in_tag) {
+      # Inside a tag, in two regions. The name region runs to the first
+      # whitespace or "/" — the tokenizer's tag name state appends every
+      # other character to the name, quotes included — so "<link.foo" and
+      # "<script"foo"" are single names, not a link or a script: the raw-text
+      # check at the tag's ">" must see the full name, or it would switch
+      # into raw-text mode for an element the browser does not treat as raw
+      # text and leave a <!-- --> inside its content unstripped for the
+      # walker. The attribute region is where quotes matter: a quoted
+      # attribute value runs to its matching quote (HTML has no backslash
+      # escapes in attribute values), so a "<!--" inside it is just text. A
+      # ">" outside quotes ends the tag. The tag name is captured so a
+      # raw-text element (script/textarea/title) switches the pre-pass into
+      # raw-text mode at its start tag.
+      if (in_q != "") {
+        if (c == in_q) in_q = ""
+        out = out c
+        i++
+      } else if (name_done && (c == "\"" || c == "'")) {
+        in_q = c
+        out = out c
+        i++
+      } else if (c == ">") {
+        in_tag = 0
+        out = out c
+        i++
+        # Every raw-text element: its content is text to the HTML tokenizer,
+        # never markup — not even a comment. <plaintext> joins the set but has
+        # no close tag; the raw branch above copies it to the end.
+        tl = tolower(tagname)
+        if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
+          raw = tl
+      } else if (!name_done) {
+        if (c ~ /[[:space:]]/ || c == "/") {
+          name_done = 1
+          out = out c
+          i++
+        } else {
+          tagname = tagname c
+          out = out c
+          i++
+        }
+      } else {
+        out = out c
+        i++
+      }
+    } else if (substr(html, i, 4) == "<!--") {
+      # A comment in text between tags: skip to -->, keeping its newlines.
+      cstart = i
+      i += 4
+      seg = index(substr(html, i), "-->")
+      if (seg == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, cstart) " an HTML comment is never closed"
+        break
+      }
+      span = substr(html, i, seg + 2)
+      k = gsub(/\n/, "\n", span)
+      nl = ""
+      for (j = 0; j < k; j++) nl = nl "\n"
+      out = out nl
+      i += seg + 2
+    } else if (c == "<" && (substr(html, i + 1, 1) ~ /[A-Za-z]/ || substr(html, i + 1, 1) == "!" || (substr(html, i + 1, 1) == "/" && substr(html, i + 2, 1) ~ /[A-Za-z]/))) {
+      # A tag opens: <name, </name, or <!doctype / <!other.
+      in_tag = 1
+      tagname = ""
+      name_done = 0
+      out = out c
+      i++
+    } else {
+      # Text, or a "<" that does not open a tag.
+      out = out c
+      i++
+    }
+  }
+  return out
+}
+
+# Strip /* */ comments, keeping every line (and so every line number) intact.
+# Strings are preserved: a /* or */ inside a "..." or '...' string is string
+# content, not a comment delimiter, so content: "/*" does not open a comment
+# and swallow the rest of the rule (and the var() uses in it). A backslash
+# inside a string escapes the next character. An unescaped newline ends a
+# string (a bad-string token) instead of continuing it: the next line starts
+# outside it, so a quote there opens a new string and a /* there is a comment.
+# Only a backslash escaping the newline itself — at end of line, or before
+# a CR at end of line (the first half of the CRLF newline) — continues the
+# string across lines. A backslash outside a string escapes the next
+# character too (CSS Syntax 3 4.3.7): an escaped quote is an identifier
+# character, not a string opener, and an escaped /* does not open a
+# comment. `file` and `base` shape the reports for an
+# unterminated comment or string; the text's first line is file line `base`.
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn) {
+  n = split(css, lines, "\n")
+  out = ""
+  in_c = 0
+  in_s = ""
+  esc = 0
+  esc_nl = 0
+  # The last real line: split() leaves an empty final element for a
+  # trailing newline, which is not a line of its own.
+  last = n
+  if (last > 0 && lines[last] == "") last--
+  for (i = 1; i <= n; i++) {
+    line = lines[i]
+    s = ""
+    while (length(line) > 0) {
+      c = substr(line, 1, 1)
+      if (in_c) {
+        # Inside a comment: skip to */; strings do not apply inside one.
+        d = index(line, "*/")
+        if (d == 0) {
+          line = ""
+        } else {
+          line = substr(line, d + 2)
+          in_c = 0
+        }
+      } else if (in_s != "") {
+        # Inside a string: copy to the closing quote, honoring backslash
+        # escapes, so an escaped quote does not end the string early.
+        if (esc) {
+          s = s c
+          esc = 0
+          # Only an escaped CR at end of line keeps the string open:
+          # it is the first half of the CRLF newline the \n separator
+          # completes. An escaped FF is its own newline, so the \n
+          # after it is a second, unescaped newline that ends it.
+          esc_nl = (c == "\r")
+          line = substr(line, 2)
+        } else if ((c == "\r" || c == "\f") && !(mode == "js" && in_s == "`")) {
+          # A CR or FF inside a split line is a newline too: unescaped,
+          # it ends the string here, as the \n separator below does.
+          s = s c
+          in_s = ""
+          esc_nl = 0
+          line = substr(line, 2)
+        } else if (c == "\\") {
+          s = s c
+          esc = 1
+          esc_nl = 0
+          line = substr(line, 2)
+        } else if (c == in_s) {
+          s = s c
+          in_s = ""
+          esc_nl = 0
+          line = substr(line, 2)
+        } else {
+          s = s c
+          esc_nl = 0
+          line = substr(line, 2)
+        }
+      } else if (c == "\\") {
+        # Copy the escape whole — up to six hex digits plus one terminating
+        # whitespace, or a single character — so the escaped character is
+        # never re-read as a quote or a comment opener. A backslash at end
+        # of line escapes nothing in this line (a backslash-newline is not
+        # a valid escape), so the next line starts unescaped.
+        s = s c
+        line = substr(line, 2)
+        if (length(line) > 0) {
+          if (substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+            hexn = 0
+            while (hexn < 6 && length(line) > 0 && substr(line, 1, 1) ~ /[0-9a-fA-F]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+              hexn++
+            }
+            if (length(line) > 0 && substr(line, 1, 1) ~ /[[:space:]]/) {
+              s = s substr(line, 1, 1)
+              line = substr(line, 2)
+            }
+          } else {
+            s = s substr(line, 1, 1)
+            line = substr(line, 2)
+          }
+        }
+      } else if (c == "\"" || c == "'" || (mode == "js" && c == "`")) {
+        # A quote outside a comment opens a string.
+        s = s c
+        in_s = c
+        sstart = i
+        line = substr(line, 2)
+      } else if (mode == "js" && substr(line, 1, 2) == "//") {
+        # A // outside a string starts a JS line comment: the rest
+        # of the line is comment, so drop it — a /* inside one
+        # must not open a block comment that swallows the
+        # executable code on the following lines.
+        line = ""
+      } else if (substr(line, 1, 2) == "/*") {
+        # A /* outside a string and a comment opens a comment.
+        line = substr(line, 3)
+        in_c = 1
+        cstart = i
+      } else {
+        s = s c
+        line = substr(line, 2)
+      }
+    }
+    # Only a line before the last real line has a following line to
+    # end a string at: a string still open on the last real line is
+    # unterminated (fail closed — callers reconstruct every line with
+    # a trailing \n, so that newline cannot be told from a real one).
+    # The line's newline ends an open string unless a backslash escaped
+    # that newline (esc, or a CR escaped just above — an escaped FF is
+    # its own newline, so the \n after it ends the string): an unescaped
+    # newline is a bad-string token, not a continuation, so it earns no
+    # unterminated-string verdict below — only a string still open at
+    # end of text does.
+    if (i < last) {
+      if (in_s != "" && !esc && !esc_nl && !(mode == "js" && in_s == "`")) in_s = ""
+      esc = 0
+      esc_nl = 0
+    }
+    out = out s "\n"
+  }
+  if (in_c)
+    print "TOKEN_UNREC " file ":" (base + cstart - 1) " a /* comment is never closed"
+  else if (in_s != "")
+    print "TOKEN_UNREC " file ":" (base + sstart - 1) " a string is never closed"
+  return out
+}
+
+  # Blank the contents of quoted strings (quotes kept, interiors
+  # replaced with spaces) so a .ms- name inside a declaration value
+  # such as content: "example .ms-no-such-class" is not mistaken for
+  # a selector. Comments are already gone when this runs.
+  function blank_css_strings(text,   out, i, L, c, q) {
+    out = ""
+    i = 1
+    L = length(text)
+    while (i <= L) {
+      c = substr(text, i, 1)
+      if (c == "\"" || c == "'") {
+        q = c
+        out = out c
+        i++
+        while (i <= L) {
+          if (substr(text, i, 1) == "\\") { out = out "  "; i += 2; continue }
+          if (substr(text, i, 1) == q) { out = out q; i++; break }
+          out = out " "
+          i++
+        }
+      } else {
+        out = out c
+        i++
+      }
+    }
+    return out
+  }
+
+# Parse a tag's attribute region into parallel arrays ATTR_NAME[], ATTR_VAL[],
+# and ATTR_VPOS[] (1-based position of the value's first character within the
+# tag, 0 when the attribute carries no value); return the count. Quoted values
+# are consumed whole, so a quote inside a value cannot end an attribute or
+# fake a later one, and a tag may span lines.
+function parse_attrs(tag,   i, L, c, name, val, q, start, vpos, count) {
+  count = 0
+  i = 1
+  L = length(tag)
+  while (i <= L) {
+    c = substr(tag, i, 1)
+    if (c ~ /[[:space:]]/ || c == "/") { i++; continue }
+    name = c
+    i++
+    while (i <= L && substr(tag, i, 1) !~ /[[:space:]]/ && substr(tag, i, 1) != "/" && substr(tag, i, 1) != "=") {
+      name = name substr(tag, i, 1)
+      i++
+    }
+    while (i <= L && substr(tag, i, 1) ~ /[[:space:]]/) i++
+    val = ""
+    vpos = 0
+    if (i <= L && substr(tag, i, 1) == "=") {
+      i++
+      while (i <= L && substr(tag, i, 1) ~ /[[:space:]]/) i++
+      if (i <= L && (substr(tag, i, 1) == "\"" || substr(tag, i, 1) == "'")) {
+        q = substr(tag, i, 1)
+        i++
+        start = i
+        while (i <= L && substr(tag, i, 1) != q) i++
+        val = substr(tag, start, i - start)
+        vpos = start
+        if (i <= L) i++
+      } else {
+        start = i
+        vpos = i
+        while (i <= L && substr(tag, i, 1) !~ /[[:space:]]/) i++
+        val = substr(tag, start, i - start)
+      }
+    }
+    count++
+    ATTR_NAME[count] = name
+    ATTR_VAL[count] = val
+    ATTR_VPOS[count] = vpos
+  }
+  return count
+}
+
+# Decode the CSS identifier that starts at position i of text, the way a
+# browser tokenizes it: identifier characters pass through (a byte at or
+# above 0x80 can be part of a multi-byte UTF-8 name), and a backslash escape
+# decodes to its code point — up to six hex digits plus an optional
+# terminating whitespace, or the escaped character itself (CSS Syntax 3
+# 4.3.7). A backslash followed by a newline is not a valid escape (4.3.8) and
+# a backslash at the end of the text decodes to nothing usable; both end the
+# identifier where they sit. IDENT_NAME receives the decoded identifier and
+# IDENT_END the position just past its last source character. A decoded code
+# point outside ASCII printable range becomes a "\1" marker: it can never
+# spell "var", and mawk's sprintf("%c") wraps code points above 255.
+function decode_ident(text, i, n,   e, c, hex, val, kk) {
+  IDENT_NAME = ""
+  e = i
+  while (e <= n) {
+    c = substr(text, e, 1)
+    if (c == "\\") {
+      e++
+      if (e > n) {
+        IDENT_END = n + 1
+        return
+      }
+      if (substr(text, e, 1) == "\n") {
+        IDENT_END = e
+        return
+      }
+      hex = ""
+      while (e <= n && length(hex) < 6 && substr(text, e, 1) ~ /[0-9a-fA-F]/) {
+        hex = hex substr(text, e, 1)
+        e++
+      }
+      if (hex != "") {
+        val = 0
+        for (kk = 1; kk <= length(hex); kk++)
+          val = val * 16 + index("0123456789abcdef", tolower(substr(text, e - length(hex) + kk - 1, 1))) - 1
+        if (e <= n && substr(text, e, 1) ~ /[[:space:]]/) e++
+        if (val > 31 && val < 127)
+          IDENT_NAME = IDENT_NAME sprintf("%c", val)
+        else
+          IDENT_NAME = IDENT_NAME "\1"
+      } else {
+        c = substr(text, e, 1)
+        IDENT_NAME = IDENT_NAME c
+        e++
+      }
+      continue
+    }
+    if (c ~ /[A-Za-z0-9_-]/ || c ~ /[^\000-\177]/) {
+      IDENT_NAME = IDENT_NAME c
+      e++
+      continue
+    }
+    break
+  }
+  IDENT_END = e
+}
+
+# True when a rel attribute value carries the "stylesheet" keyword: rel is a
+# whitespace-separated keyword set, matched ASCII case-insensitively (HTML
+# spec). An empty or keyword-less value is not a stylesheet.
+function rel_is_stylesheet(rel,   nr, r, t) {
+  nr = split(tolower(rel), r, /[[:space:]]+/)
+  for (t = 1; t <= nr; t++)
+    if (r[t] == "stylesheet") return 1
+  return 0
+}
+
+# True when a <link rel="stylesheet">'s media attribute lets the CSS apply to
+# the page. A stylesheet with no media attribute, or with media="all" (trimmed,
+# ASCII case-insensitive), applies in every media environment; the shipped
+# design styles must apply unconditionally. Any other media value is a media
+# query whose match depends on the environment — the scan does not model it —
+# so the stylesheet does not count and check 8 fails closed on it (HTML
+# Standard: the media attribute is a media query; "all" matches everything).
+function link_media_applies(has_media, media,   v) {
+  if (!has_media) return 1
+  v = media
+  sub(/^[[:space:]]+/, "", v)
+  sub(/[[:space:]]+$/, "", v)
+  return tolower(v) == "all"
+}
+
+# True when a <script> executes in the reference environment — a user agent
+# with module-script support — so its src is fetched and run. The type
+# attribute decides (HTML Standard 4.12.1): absent or the empty string is a
+# classic script; "module" is a JavaScript module script; a JavaScript MIME
+# type essence match is a classic script. Any other value is a data block: the
+# user agent does not process it, and its src never loads. nomodule runs the
+# script only in user agents without module support, so it never runs in the
+# reference environment. The essence list is MIME Sniffing 4.6, matched after
+# stripping MIME parameters (the essence is type/subtype without them).
+function script_executes(has_type, type, has_nomodule,   v) {
+  if (has_nomodule) return 0
+  if (!has_type) return 1
+  v = type
+  sub(/^[[:space:]]+/, "", v)
+  sub(/[[:space:]]+$/, "", v)
+  v = tolower(v)
+  # "" and "module" match the whole (trimmed) value, not a MIME essence: a
+  # value that only becomes one of them after stripping MIME parameters
+  # (e.g. "module;x") is a data block, so they are tested before the strip.
+  if (v == "" || v == "module") return 1
+  sub(/;.*$/, "", v)
+  sub(/[[:space:]]+$/, "", v)
+  return index(JS_MIME_ESSENCES, " " v " ") > 0
+}
+
+# Scan css text for var() references. Every --ms-* name is recorded as a use;
+# useloc[] keeps the first site as "<file>:<line>". In CSS text ("css" mode)
+# quoted strings are skipped: a var() inside a "..." or '...' string is
+# string content, not a use, so content: "var(--ms-x)" does not name a
+# token. A backslash inside a string escapes the next character, so an
+# escaped quote does not end the string early. A backslash outside a string
+# escapes the next character too: an escaped quote is an identifier
+# character, not a string opener. An unescaped newline (LF, CR,
+# or FF) ends the string as a bad-string token instead of continuing it, so
+# a var() on the next line is scanned again; only a backslash escaping the
+# newline itself continues the string. A string still open at the end of the
+# text runs to the end and emits no verdict, as strip_css_comments already
+# reports it as TOKEN_UNREC before this scan runs. In JS text ("js" mode: a design .js file or an inline script) strings
+# are not skipped, as their content can carry CSS the browser applies. The
+# function name is read the way a browser reads it: an identifier decoded
+# from CSS escapes, matched
+# ASCII case-insensitively against "var" (a browser calls var() for VAR( and
+# v\61r( alike — web-platform-tests variable-reference-20 is a match test),
+# followed by a literal "(". The argument name carries non-ASCII bytes too —
+# a browser reads them as identifier characters — so it is never truncated
+# mid-identifier: var(--ms-primaryé) names --ms-primaryé, not the defined
+# --ms-primary followed by junk. A var() the scan cannot extract a name from —
+# one that runs to the end of the text, or whose name is empty or written with
+# a CSS escape — is reported as TOKEN_UNREC instead of being skipped. `base`
+# is the file line of text's first character, so the reported line stays
+# file-absolute for excerpts (style blocks, style attributes).
+function scan_css(text, file, base, mode,   n, i, j, k, start, c, name, pos, vstart, p, q, run) {
+  n = length(text)
+  i = 1
+  while (i <= n) {
+    c = substr(text, i, 1)
+    # A backslash outside a string escapes the next character: an escaped
+    # quote is an identifier character, not a string opener, and an
+    # escaped /* is not a comment opener. The whole run of backslashes
+    # decides: an odd run leaves the last backslash escaping the next
+    # character, while an even run pairs them all off, so the quote after
+    # \\ is a real opener. Any other escape (hex or single character)
+    # reaches decode_ident below, which reads it as part of an
+    # identifier, so a hex escape that decodes to a quote never reaches
+    # the quote test either.
+    if (mode != "js" && c == "\\") {
+      j = i
+      while (j <= n && substr(text, j, 1) == "\\") j++
+      run = j - i
+      if (j <= n && (substr(text, j, 1) == "\"" || substr(text, j, 1) == "'" ||
+                     (substr(text, j, 1) == "/" && substr(text, j + 1, 1) == "*"))) {
+        # Odd run: skip the run and the escaped character. Even run:
+        # skip only the run, so the quote is re-read as a string opener.
+        i = (run % 2 == 1) ? j + 1 : j
+        continue
+      }
+    }
+    # A quote opens a string in CSS text: skip to the matching closing
+    # quote, honoring backslash escapes (a backslash skips the next
+    # character, so an escaped quote does not close the string). An
+    # unescaped newline ends the string as a bad-string token, so the
+    # scan resumes after it instead of pairing the quote with a later
+    # one; a backslash escaping the newline (LF, CR, or FF, CRLF counting
+    # as one) is skipped with it and the string continues. An
+    # unterminated string runs to the end of the text. JS text is not
+    # skipped, as a JS string can carry CSS.
+    if (mode != "js" && (c == "\"" || c == "'")) {
+      q = c
+      i++
+      while (i <= n) {
+        if (substr(text, i, 1) == "\\") {
+          i++
+          if (i <= n) {
+            if (substr(text, i, 1) == "\r" && substr(text, i + 1, 1) == "\n") i += 2
+            else i++
+          }
+          continue
+        }
+        if (substr(text, i, 1) == "\n" || substr(text, i, 1) == "\r" || substr(text, i, 1) == "\f") {
+          i++
+          if (substr(text, i - 1, 1) == "\r" && substr(text, i, 1) == "\n") i++
+          break
+        }
+        if (substr(text, i, 1) == q) { i++; break }
+        i++
+      }
+      continue
+    }
+    # Only an identifier start can begin a spelling of var( — a digit, a
+    # parenthesis, or any other character cannot, and a browser never reads
+    # var() there.
+    if (c !~ /[A-Za-z_\\-]/ && c !~ /[^\000-\177]/) { i++; continue }
+    # An identifier cannot start mid-identifier: the previous character must
+    # not continue one or an escape. Without this, the "var(" inside "myvar("
+    # or "9var(" would read as a call.
+    if (i > 1) {
+      p = substr(text, i - 1, 1)
+      if (p ~ /[A-Za-z0-9_-]/ || p == "\\" || p ~ /[^\000-\177]/) { i++; continue }
+    }
+    decode_ident(text, i, n)
+    vstart = i
+    if (tolower(IDENT_NAME) != "var" || IDENT_END > n || substr(text, IDENT_END, 1) != "(") {
+      i = IDENT_END
+      continue
+    }
+    j = IDENT_END + 1
+    while (j <= n && substr(text, j, 1) ~ /[[:space:]]/) j++
+    if (j > n) {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, vstart) - 1) " var( runs to the end of the text with no argument"
+      break
+    }
+    c = substr(text, j, 1)
+    if (c == ")") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, j) - 1) " var() carries no argument"
+      i = j + 1
+      continue
+    }
+    if (c == "\\") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, j) - 1) " a custom-property name written with a CSS escape cannot be extracted"
+      i = j + 1
+      continue
+    }
+    if (c != "-") { i = j; continue }
+    if (substr(text, j, 2) != "--") { i = j; continue }
+    k = j + 2
+    start = k
+    while (k <= n && (substr(text, k, 1) ~ /[A-Za-z0-9_-]/ ||
+                      substr(text, k, 1) ~ /[^\000-\177]/)) k++
+    if (k <= n && substr(text, k, 1) == "\\") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, start) - 1) " a custom-property name written with a CSS escape cannot be extracted"
+      i = k + 1
+      continue
+    }
+    name = substr(text, start, k - start)
+    if (name == "") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, start) - 1) " var(-- carries no name"
+      i = k + 1
+      continue
+    }
+    if (name == "ms-") {
+      print "TOKEN_UNREC " file ":" (base + line_of(text, start) - 1) " var(--ms- carries an empty token name"
+      i = k + 1
+      continue
+    }
+    if (name ~ /^ms-/) {
+      pos = base + line_of(text, start) - 1
+      if (!(("--" name) in useloc)) {
+        useloc["--" name] = file ":" pos
+        seen_use["--" name] = 1
+      }
+    }
+    i = k
+  }
+}
+
+BEGIN {
+  # JavaScript MIME type essences (MIME Sniffing 4.6), space-delimited for a
+  # whole-token match. A <script> whose type matches one of these is a classic
+  # script and executes; any other type value is a data block.
+  JS_MIME_ESSENCES = " application/ecmascript application/javascript application/x-ecmascript application/x-javascript text/ecmascript text/javascript text/javascript1.0 text/javascript1.1 text/javascript1.2 text/javascript1.3 text/javascript1.4 text/javascript1.5 text/jscript text/livescript text/x-ecmascript text/x-javascript "
+
+  # The shipped design files, one path per line, discovered by the caller.
+  # Every one is CSS or the theme script; a file of any other type is
+  # reported, not skipped, so a var() use inside it fails the gate instead
+  # of passing silently.
+  nf = split(ENVIRON["MS_UI_DESIGN_FILES"], dfiles, "\n")
+
+  # The defined-token set: declarations at the start of a line in tokens.css
+  # (the rule the previous grep used). Read before any use is compared. A
+  # non-ASCII byte is an identifier character the way a browser reads one,
+  # so the name class carries it too: a defined --ms-primaryé resolves the
+  # use of that exact name, and only that name.
+  tokdef = strip_css_comments(readfile(tokens), tokens, 1, "css")
+  nt = split(tokdef, tlines, "\n")
+  for (i = 1; i <= nt; i++) {
+    if (match(tlines[i], /^[[:space:]]*--ms-([A-Za-z0-9_-]|[^\000-\177])+:/)) {
+      name = tlines[i]
+      sub(/^[[:space:]]*/, "", name)
+      sub(/:.*$/, "", name)
+      defined[name] = 1
+    }
+  }
+
+  # Classify the discovered files. CSS content feeds the token scan and is
+  # kept for the defined-class sets, built after the page walk — the shipped
+  # set from every discovered CSS file, the loaded subset from the files the
+  # page links; JS content feeds the token scan (its strings can carry CSS);
+  # anything else is reported without being read. A .css or .js file that
+  # cannot be read is reported too: reading it as empty would hide its var()
+  # uses without a verdict.
+  ncss = 0
+  for (fi = 1; fi <= nf; fi++) {
+    f = dfiles[fi]
+    if (f == "") continue
+    if (f !~ /\.css$/ && f !~ /\.js$/) {
+      print "DESIGN_UNREC " f " a design file the scan cannot read: only .css and .js files are scanned"
+      continue
+    }
+    content = readfile(f)
+    if (rf_error) {
+      print "DESIGN_UNREC " f " a design file the scan cannot read: the file could not be opened or read"
+      continue
+    }
+    if (f ~ /\.css$/) {
+      ncss++
+      cssfile[ncss] = f
+      csscontent[ncss] = content
+    } else {
+      scan_css(strip_css_comments(content, f, 1, "js"), f, 1, "js")
+    }
+  }
+
+  # Uses in every discovered CSS file. Comments are not uses.
+  for (ci = 1; ci <= ncss; ci++)
+    scan_css(strip_css_comments(csscontent[ci], cssfile[ci], 1, "css"), cssfile[ci], 1, "css")
+
+  # The reference page: HTML comments stripped, then walked tag by tag.
+  html = strip_html_comments(readfile(page))
+  n = length(html)
+  i = 1
+  tpl_depth = 0
+  while (i <= n) {
+    if (substr(html, i, 1) == "<" && substr(html, i + 1, 1) == "/" && substr(html, i + 2, 1) ~ /[A-Za-z]/) {
+      # An end tag. The scan acts only on </template>: it closes inert
+      # template content. The browser's end-tag name runs to the first
+      # whitespace, "/", or ">" — every other character, "<" included, is
+      # part of the name — so </template<script> is one end tag named
+      # "template<script", matched by no element and ignored; the scan must
+      # not read the tag inside it as markup. Consume the rest of the end
+      # tag the way the tokenizer consumes attributes: a quoted value opens
+      # only after "=" in attribute position, so a stray quote in a name or
+      # an unquoted value is just a character there and cannot swallow a
+      # later ">", and the tag ends at the first ">" outside any value.
+      # Only a name that is exactly "template" closes one. An end tag that
+      # never finishes runs to the end of the document with its value open:
+      # the browser never emits the tag and loads nothing after it, so the
+      # scan reports it and stops instead of degrading to text and counting
+      # the swallowed markup.
+      k = i + 2
+      ename = ""
+      while (k <= n) {
+        c2 = substr(html, k, 1)
+        if (c2 ~ /[[:space:]]/ || c2 == "/" || c2 == ">") break
+        ename = ename c2
+        k++
+      }
+      # Tokenizer states for the attributes after the end-tag name:
+      # 0 before an attribute name, 1 in a name, 2 after a name (the only
+      # place "=" opens a value), 3 before a value, 4 in a "..." value,
+      # 5 in a '...' value, 6 in an unquoted value. "=" in state 0 is a
+      # missing-attribute-name parse error that starts a name, so a quote
+      # met there is an ordinary name character and the tag closes at the
+      # first ">" — </div ="a> is one end tag, and the markup after it is
+      # real. A quote in state 1 or 6 is a name or value character too.
+      st = 0
+      closed = 0
+      while (k <= n) {
+        c2 = substr(html, k, 1)
+        if (st == 4) {
+          if (c2 == "\"") st = 2
+        } else if (st == 5) {
+          if (c2 == "'") st = 2
+        } else if (st == 6) {
+          if (c2 ~ /[[:space:]]/) st = 0
+          else if (c2 == ">") { closed = 1; k++; break }
+        } else if (st == 3) {
+          if (c2 ~ /[[:space:]]/) { }
+          else if (c2 == "\"") st = 4
+          else if (c2 == "'") st = 5
+          else if (c2 == ">") { closed = 1; k++; break }
+          else st = 6
+        } else if (st == 2) {
+          if (c2 ~ /[[:space:]]/) st = 0
+          else if (c2 == "/") st = 0
+          else if (c2 == "=") st = 3
+          else if (c2 == ">") { closed = 1; k++; break }
+          else st = 1
+        } else if (st == 1) {
+          if (c2 ~ /[[:space:]]/) st = 2
+          else if (c2 == "/") st = 0
+          else if (c2 == "=") st = 3
+          else if (c2 == ">") { closed = 1; k++; break }
+        } else {
+          if (c2 ~ /[[:space:]]/) { }
+          else if (c2 == "/") { }
+          else if (c2 == "=") st = 2
+          else if (c2 == ">") { closed = 1; k++; break }
+          else st = 1
+        }
+        k++
+      }
+      if (closed) {
+        if (tolower(ename) == "template" && tpl_depth > 0) tpl_depth--
+        i = k
+      } else {
+        print "PAGE_UNREC " page ":" line_of(html, i) " </" ename " end tag is never finished"
+        i = n + 1
+      }
+      continue
+    }
+    if (substr(html, i, 1) != "<" || substr(html, i + 1, 1) !~ /[A-Za-z]/) { i++; continue }
+    # The start-tag name runs to the first whitespace, "/", or ">" — the way
+    # the tokenizer's tag name state reads it, appending every other character
+    # to the name. "<link.foo" is one tag named "link.foo", not a <link>
+    # carrying attributes: reading the name only over [A-Za-z0-9-] would see
+    # "link", count its href as an asset, and pass check 8 while the browser
+    # creates an unknown element and loads nothing. The end-tag name above is
+    # read over the same boundary.
+    j = i + 1
+    name = ""
+    while (j <= n) {
+      c = substr(html, j, 1)
+      if (c ~ /[[:space:]]/ || c == "/" || c == ">") break
+      name = name c
+      j++
+    }
+    # The tag region (what parse_attrs sees) starts here, after the name;
+    # attribute positions are relative to it.
+    tagbase = j
+    tag = ""
+    eq = 0
+    terminated = 0
+    while (j <= n) {
+      c = substr(html, j, 1)
+      if ((c == "\"" || c == "'") && eq) {
+        tag = tag c
+        j++
+        while (j <= n) {
+          tag = tag substr(html, j, 1)
+          if (substr(html, j, 1) == c) { j++; break }
+          j++
+        }
+        continue
+      }
+      if (c == "=") eq = 1
+      else if (c !~ /[[:space:]]/) eq = 0
+      if (c == ">") { terminated = 1; j++; break }
+      tag = tag c
+      j++
+    }
+    if (!terminated) {
+      print "PAGE_UNREC " page ":" line_of(html, i) " <" name " element is never closed"
+      break
+    }
+    lname = tolower(name)
+    if (lname == "template") {
+      # Template content is inert: the parser files it into a DocumentFragment
+      # and its link and script tags neither load nor run. Track the depth so
+      # check 8 does not count them. The content itself still scans for class
+      # and token uses — a clone would activate them, so a name used there
+      # must still be defined.
+      tpl_depth++
+      tplpos[tpl_depth] = i
+    }
+    # Attributes first — a raw-text element's tag still carries them (the
+    # <script src> that loads theme.js is one).
+    count = parse_attrs(tag)
+    # Per-tag asset state. A <link> loads a stylesheet only when its rel
+    # says stylesheet, its media lets the CSS apply, and its href is exactly
+    # the shipped asset's path; a <script> loads theme.js only when it
+    # executes (its type is not a data block and it is not nomodule) and its
+    # src is exactly that path. A value that merely contains the path does not
+    # resolve to the asset ("../design/tokens.css.missing"), and a link whose
+    # rel is not stylesheet, whose media never applies, or whose script never
+    # executes does not carry the asset — none of them count, so check 8 fails
+    # closed. When an attribute repeats, the browser keeps the first
+    # occurrence, so the first one wins.
+    tag_rel = ""
+    tag_rel_seen = 0
+    tag_href = ""
+    tag_src = ""
+    tag_media = ""
+    tag_type = ""
+    has_href = 0
+    has_src = 0
+    has_media = 0
+    has_type = 0
+    has_nomodule = 0
+has_disabled = 0
+    has_integrity = 0
+    has_base_href = 0
+    for (k = 1; k <= count; k++) {
+      an = tolower(ATTR_NAME[k])
+      if (an == "class") {
+        # The browser HTML-decodes attribute values; the scan reads them
+        # raw, and an ampersand can begin a character reference that hides
+        # or invents an ms-* name (&#109;s-x is ms-x to the browser). The
+        # scan does not decode character references, so it reports any
+        # ampersand instead of guessing which classes the browser sees.
+        if (index(ATTR_VAL[k], "&") > 0) {
+          print "PAGE_UNREC " page ":" line_of(html, tagbase + ATTR_VPOS[k] - 1) " a class attribute value carries an ampersand the scan cannot interpret"
+          continue
+        }
+        # Token by token: a substring like not-ms-x is not the ms-x class.
+        ncls = split(ATTR_VAL[k], classes, /[[:space:]]+/)
+        for (m = 1; m <= ncls; m++) {
+          if (classes[m] ~ /^ms-/ && !(classes[m] in classloc)) {
+            classloc[classes[m]] = page ":" line_of(html, tagbase + ATTR_VPOS[k] - 1)
+            seen_class[classes[m]] = 1
+          }
+        }
+      } else if (an == "style") {
+        # An inline style attribute is CSS, but its value is HTML-decoded
+        # first: an ampersand can begin a character reference that changes
+        # the CSS the browser parses (v&#97;r( is var( to the browser). The
+        # scan does not decode character references, so it reports any
+        # ampersand instead of guessing which CSS the browser sees.
+        if (index(ATTR_VAL[k], "&") > 0) {
+          print "PAGE_UNREC " page ":" line_of(html, tagbase + ATTR_VPOS[k] - 1) " a style attribute value carries an ampersand the scan cannot interpret"
+          continue
+        }
+        # The var() uses count.
+        sbase = (ATTR_VPOS[k] > 0) ? line_of(html, tagbase + ATTR_VPOS[k] - 1) : line_of(html, i)
+        scan_css(strip_css_comments(ATTR_VAL[k], page, sbase, "css"), page, sbase, "css")
+      } else if (lname == "link" && an == "rel") {
+        if (!tag_rel_seen) { tag_rel = ATTR_VAL[k]; tag_rel_seen = 1 }
+      } else if (lname == "link" && an == "href") {
+        if (!has_href) { tag_href = ATTR_VAL[k]; has_href = 1 }
+      } else if (lname == "link" && an == "media") {
+        if (!has_media) { tag_media = ATTR_VAL[k]; has_media = 1 }
+      } else if (lname == "link" && an == "disabled") {
+        has_disabled = 1
+      } else if (an == "integrity") {
+        has_integrity = 1
+      } else if (lname == "script" && an == "src") {
+        if (!has_src) { tag_src = ATTR_VAL[k]; has_src = 1 }
+      } else if (lname == "script" && an == "type") {
+        if (!has_type) { tag_type = ATTR_VAL[k]; has_type = 1 }
+      } else if (lname == "script" && an == "nomodule") {
+        has_nomodule = 1
+      } else if (lname == "base" && an == "href") {
+        has_base_href = 1
+      }
+    }
+    # The asset verdicts, after the attribute loop: rel, href, and media must
+    # agree within one <link>, and src, type, and nomodule within one
+    # <script>. The href or src must be exactly the page-relative path of the
+    # shipped asset — the page is reference/index.html, so the assets sit one
+    # directory up. Any other spelling (a suffix, a query, another case, a
+    # normalized detour) does not match this exact path and is not counted, so
+    # check 8 fails closed on it. A tag that names the path but does not carry
+    # the asset also does not count: a <link> whose rel is not stylesheet or
+    # whose media never applies (media_applies), and a <script> whose type is a
+    # data block or that is nomodule (script_executes) — the browser fetches
+    # neither the CSS nor the script, so the page never gets the styles or the
+    # behavior. Template content is inert: a link or script tag inside a
+    # <template> does not load, so it never counts toward check 8. A stylesheet
+    # the page loads also feeds the defined-class set, mapped to its design/
+    # path; the set is built after the walk, and an href that maps to no
+    # discovered file simply adds no definitions.
+    if (tpl_depth == 0) {
+      if (lname == "link" && !has_disabled && !has_integrity && has_href && rel_is_stylesheet(tag_rel) &&
+          link_media_applies(has_media, tag_media)) {
+        if (tag_href == "../design/tokens.css") asset["tokens"] = 1
+        if (tag_href == "../design/primitives.css") asset["primitives"] = 1
+        if (substr(tag_href, 1, 10) == "../design/")
+          loadedcss["design/" substr(tag_href, 11)] = 1
+      }
+      if (lname == "script" && has_src && !has_integrity && tag_src == "../design/theme.js" &&
+          script_executes(has_type, tag_type, has_nomodule)) asset["theme"] = 1
+    }
+    # A <base href> element sets the document base URL the browser parses
+    # the page's relative URLs against — the asset hrefs and the
+    # loaded-stylesheet mapping above included — so the literal comparisons
+    # no longer describe what loads. The scan does not model parse-time URL
+    # resolution, so it reports the element instead of guessing. It fires on
+    # template content too: the walk scans template uses because a clone
+    # would activate them, and a cloned base element would set the base URL
+    # the same way. A <base> without href sets no base URL (HTML Standard
+    # 4.2.3: the frozen base URL comes from the first base element with an
+    # href content attribute) and does not fire.
+    if (has_base_href)
+      print "PAGE_UNREC " page ":" line_of(html, i) " a <base href> element changes how the browser resolves the page's relative URLs, so the scan cannot verify the asset wiring"
+    # Raw-text elements: their content is text, not markup — not even
+    # comments. Skip past the matching close tag. A close tag is </lname
+    # followed by a boundary — whitespace, /, or > — the way a browser
+    # tokenizes it: </scriptx> does not close the element (the tag name keeps
+    # going), so the scan must not stop at it and read the rest of the script
+    # text, fake asset tags included, as markup. The set is every element
+    # whose content the HTML tokenizer treats as text: script, textarea,
+    # title, xmp, iframe, noembed, noframes, and noscript (raw text with
+    # scripting enabled, the stance this page and the evidence browser take).
+    if (lname == "script" || lname == "textarea" || lname == "title" ||
+        lname == "xmp" || lname == "iframe" || lname == "noembed" ||
+        lname == "noframes" || lname == "noscript") {
+      cpos = find_raw_close(html, j, lname)
+      if (cpos == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " element is never closed"
+        break
+      }
+      gt = index(substr(html, cpos), ">")
+      if (gt == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " close tag is never finished"
+        break
+      }
+      # A script the browser runs can carry CSS in its strings: an inline
+      # assignment like element.style.color = "var(--ms-x)" is a token use
+      # the page makes, so its content is scanned for var() the way a
+      # discovered design .js file is. A script with a src attribute is
+      # skipped: the spec fetches the script from the URL instead of using
+      # the element's child text as the script content, so the browser never
+      # runs the inline text (the fetched file is scanned as a design .js
+      # file). A script that never runs in the reference environment — a data
+      # block, or nomodule — carries data, not code: no use hides in its
+      # text. Template content is scanned too: a clone activates the script,
+      # the same reason its classes are.
+      if (lname == "script" && !has_src &&
+          script_executes(has_type, tag_type, has_nomodule)) {
+        sbase = line_of(html, j)
+        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase, "js"), page, sbase, "js")
+      }
+      i = cpos + gt
+      continue
+    }
+    # <plaintext> has no close tag: the browser consumes the rest of the
+    # document as text. Nothing after it can be verified and nothing after
+    # it loads, so report it when anything follows and stop.
+    if (lname == "plaintext") {
+      if (substr(html, j) ~ /[^[:space:]]/)
+        print "PAGE_UNREC " page ":" line_of(html, i) " <plaintext> consumes the rest of the document as text the scan cannot verify"
+      i = n + 1
+      continue
+    }
+    # A <style> element's content is CSS: scan it, then skip past it. The
+    # content is raw text to the HTML tokenizer, so the pre-pass kept it
+    # whole: a <!-- or --> inside is a CDO/CDC token the CSS parser ignores
+    # at the top level, not an HTML comment, and the rules between them are
+    # real CSS the scan must see. The close tag is boundary-aware like every
+    # other raw-text element's.
+    if (lname == "style") {
+      cpos = find_raw_close(html, j, "style")
+      if (cpos == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <style element is never closed"
+        break
+      }
+      gt = index(substr(html, cpos), ">")
+      if (gt == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <style close tag is never finished"
+        break
+      }
+      sbase = line_of(html, j)
+      scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase, "css"), page, sbase, "css")
+      i = cpos + gt
+      continue
+    }
+    i = j
+  }
+  if (tpl_depth > 0)
+    print "PAGE_UNREC " page ":" line_of(html, tplpos[tpl_depth]) " <template element is never closed"
+
+  # The defined-class set: .ms-* selectors in the shipped CSS (the rule the
+  # previous grep used, comments included), across every discovered CSS file,
+  # plus the owner of each class. The loaded subset — the files the page
+  # links — is what a class used on the page must resolve against: a class
+  # defined only in a file the page does not link has no styles on the page,
+  # so check 8 reports it as unloaded. The name class carries non-ASCII bytes
+  # too, the way the token read does.
+  for (ci = 1; ci <= ncss; ci++) {
+    f = cssfile[ci]
+    cc = blank_css_strings(strip_css_comments(csscontent[ci], cssfile[ci], 1, "css"))
+    # Only a .ms- name in selector position counts: top level, or
+    # inside an at-rule block (@media, @supports, ...). A name inside
+    # a rule block is a declaration value, not a selector, so it
+    # must not satisfy class closure. Strings are blanked and
+    # comments stripped, so braces here are structural.
+    depth = 0
+    lastbrace = 0
+    for (ci2 = 1; ci2 <= length(cc); ci2++) {
+      ch = substr(cc, ci2, 1)
+      if (ch == "{") {
+        prelude = substr(cc, lastbrace + 1, ci2 - lastbrace - 1)
+        sub(/^[[:space:]]*/, "", prelude)
+        depth++
+        blk[depth] = (substr(prelude, 1, 1) == "@") ? "at" : "rule"
+        lastbrace = ci2
+      } else if (ch == "}") {
+        if (depth > 0) depth--
+        lastbrace = ci2
+      } else if (ch == "." && (depth == 0 || blk[depth] == "at") && substr(cc, ci2 + 1, 3) == "ms-") {
+      if (index(substr(cc, lastbrace + 1, ci2 - lastbrace - 1), "@") > 0) continue
+        nm = "ms-"
+        k = ci2 + 4
+        while (k <= length(cc) && (substr(cc, k, 1) ~ /[A-Za-z0-9_-]/ || substr(cc, k, 1) ~ /[^\000-\177]/)) { nm = nm substr(cc, k, 1); k++ }
+        classdef[nm] = 1
+        classowner[nm SUBSEP f] = 1
+        if (f in loadedcss) classdef_loaded[nm] = 1
+      }
+    }
+  }
+
+  # Verdicts. The missing families are sorted by name so the failure message
+  # is deterministic; the rest follow in scan order.
+  mt = 0
+  for (tn in seen_use)
+    if (!(tn in defined)) { mt++; miss_t[mt] = tn }
+  isort(miss_t, mt)
+  for (i = 1; i <= mt; i++)
+    print "TOKEN_MISSING " miss_t[i] " " useloc[miss_t[i]]
+  mc = 0
+  for (cn in seen_class)
+    if (!(cn in classdef)) { mc++; miss_c[mc] = cn }
+  isort(miss_c, mc)
+  for (i = 1; i <= mc; i++)
+    print "CLASS_MISSING " miss_c[i] " " classloc[miss_c[i]]
+  # A class defined in the shipped CSS but in no file the page loads has no
+  # styles on the page: report it with the files that define it, so the gate
+  # fails on the wiring instead of passing the class unstyled.
+  mu = 0
+  for (cn in seen_class)
+    if ((cn in classdef) && !(cn in classdef_loaded)) { mu++; unl_c[mu] = cn }
+  isort(unl_c, mu)
+  for (i = 1; i <= mu; i++) {
+    cn = unl_c[i]
+    detail = ""
+    for (ci = 1; ci <= ncss; ci++)
+      if ((cn SUBSEP cssfile[ci]) in classowner)
+        detail = detail (detail == "" ? "" : ", ") cssfile[ci]
+    print "CLASS_UNLOADED " cn " " classloc[cn] " " detail
+  }
+  split("tokens primitives theme", aorder, " ")
+  for (i = 1; i <= 3; i++)
+    if (aorder[i] in asset)
+      print "ASSET " aorder[i]
+}
+AWK
+)"; then
+  fail "the design/reference scan failed to run"
+fi
+
+# A design file the scan cannot read could hide a var() use from checks 6 and
+# 7, so it fails here instead of degrading to a partial scan.
+if grep -q '^DESIGN_UNREC ' <<<"$scan"; then
+  fail "design/ carries a file the scan cannot read:
+$(grep '^DESIGN_UNREC ' <<<"$scan" | sed 's/^DESIGN_UNREC //')"
+fi
+
+# 6. Token closure: every --ms-* custom property used in the shipped CSS or
+#    the reference page — inline style attributes, the page's style block, and
+#    the strings of an inline script the browser runs included — is defined in
+#    design/tokens.css.
+if grep -q '^TOKEN_MISSING ' <<<"$scan"; then
+  fail "undefined tokens used:
+$(grep '^TOKEN_MISSING ' <<<"$scan" | sed -E 's/^TOKEN_MISSING ([^ ]+) (.*)$/\1 (\2)/')"
+fi
+if grep -q '^TOKEN_UNREC ' <<<"$scan"; then
+  fail "the token check cannot extract these var() references:
+$(grep '^TOKEN_UNREC ' <<<"$scan" | sed 's/^TOKEN_UNREC //')"
+fi
 ok "all --ms-* tokens used are defined in tokens.css"
 
 # 7. Class closure: every ms-* class used in the reference page is defined in
 #    design/ CSS (the page's demo-* classes are intentionally out of scope).
-used_classes="$(grep -ohE 'class="[^"]*"' reference/index.html | grep -ohE '\bms-[A-Za-z0-9_-]+' | LC_ALL=C sort -u)"
-defined_classes="$(grep -hoE '\.ms-[A-Za-z0-9_-]+' design/primitives.css design/tokens.css | sed 's/^\.//' | LC_ALL=C sort -u)"
-missing_classes="$(comm -23 <(printf '%s\n' "$used_classes") <(printf '%s\n' "$defined_classes"))"
-[ -z "$missing_classes" ] || fail "ms-* classes used in reference/index.html but not defined in design/:
-$missing_classes"
+#    Markup the scan cannot read fails here too — the class and asset verdicts
+#    come from the same pass, and a <base href> element, which would change
+#    how the browser resolves the page's URLs, fails here.
+if grep -q '^CLASS_MISSING ' <<<"$scan"; then
+  fail "ms-* classes used in reference/index.html but not defined in design/:
+$(grep '^CLASS_MISSING ' <<<"$scan" | sed -E 's/^CLASS_MISSING ([^ ]+) (.*)$/\1 (\2)/')"
+fi
+if grep -q '^PAGE_UNREC ' <<<"$scan"; then
+  fail "reference page has markup the scan cannot verify:
+$(grep '^PAGE_UNREC ' <<<"$scan" | sed 's/^PAGE_UNREC //')"
+fi
 ok "all ms-* classes used in the reference page are defined"
 
-# 8. The reference page loads the shipped assets.
-grep -q 'design/tokens.css' reference/index.html || fail "reference page does not load tokens.css"
-grep -q 'design/primitives.css' reference/index.html || fail "reference page does not load primitives.css"
-grep -q 'design/theme.js' reference/index.html || fail "reference page does not load theme.js"
+# 8. The reference page loads the shipped assets: each one must be carried by
+#    a real <link rel="stylesheet" href> or <script src> attribute whose value
+#    is exactly the page-relative path of the shipped file, and the browser
+#    must actually apply or run it. A path that only occurs in text — an HTML
+#    comment, prose, a script string — does not count, and neither does a value
+#    that merely contains the path ("...css.missing"), a link that does not
+#    apply CSS (no rel="stylesheet", or a media query that never matches the
+#    page), a script that never executes (a data-block type, or nomodule in
+#    a module-supporting browser), or a tag whose name is not exactly link or
+#    script — <link.foo> is an unknown element, not a <link>, and loads
+#    nothing. A page carrying a <base href> element fails
+#    the scan at check 7 before this check runs: the browser would resolve
+#    these paths against the base, not the page. The page's class wiring is
+#    verified here too, after the asset verdicts: a class used on the page must
+#    be defined in CSS the page loads. A class defined only in a design CSS
+#    file the page does not link — or links only behind a media query that does
+#    not apply — has no styles on the page, so it fails here, after the asset
+#    greps, so a page missing asset tags still reports the asset failure first.
+for pair in tokens:design/tokens.css primitives:design/primitives.css theme:design/theme.js; do
+  grep -q "^ASSET ${pair%%:*}$" <<<"$scan" ||
+    fail "reference page does not load ${pair#*:}"
+done
+if grep -q '^CLASS_UNLOADED ' <<<"$scan"; then
+  fail "ms-* classes used in the reference page are defined only in design CSS the page does not load:
+$(grep '^CLASS_UNLOADED ' <<<"$scan" | sed -E 's/^CLASS_UNLOADED ([^ ]+) ([^ ]+) (.*)$/\1 (\2) defined in \3/')"
+fi
 ok "reference page loads the shipped assets"
 
 # 9. The reference page's shell version labels match version.txt. The
