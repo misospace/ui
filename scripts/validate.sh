@@ -730,15 +730,17 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # keyword that takes an expression (return, typeof, case, delete, void,
 # in, of, instanceof, new, yield, await); prev_sig and prev_word track
 # those across lines. A previous identifier, number, closing )/]/},
-# quote, or backtick means the / is division; } is treated as a value
-# even though a / after a block-closing } can start a regex in real JS
-# (a heuristic that can only miss a regex there, never invent one after
-# a value). A closing regex slash records prev_sig as "}" — a value
-# sentinel, not the "/" itself, so a division after a regex is not
-# re-read as a new regex; a word after "." (word_dot) is a property
-# name, never a keyword. `file` and `base` shape the reports for an
+# quote, or backtick means the / is division, with two statement-position
+# exceptions: a ) closing a control header (if/while/for/switch/catch/with)
+# and a } closing a block, tracked with paren/brace stacks (pstack/bstack),
+# allow a regex — a / after a grouping ) or object-literal } is division.
+# An adjacent second + or - is postfix ++/-- (a value), so a / after x++
+# or x-- is division. A closing regex slash records prev_sig as "}" — a
+# value sentinel, not the "/" itself, so a division after a regex is not
+# re-read as a new regex; a word after "." (word_dot) is a property name,
+# never a keyword. `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, cur_word, eff, can, word_dot) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, cur_word, eff, can, word_dot, pstack, bstack, pdepth, bdepth, prev_adj, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, top) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -751,6 +753,15 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   prev_word = ""
   cur_word = ""
   word_dot = 0
+  pdepth = 0
+  bdepth = 0
+  prev_adj = ""
+  prev_control_close = 0
+  prev_close = ""
+  last_paren_control = 0
+  last_paren_kind = ""
+  func_kw = 0
+  func_decl = 0
   # The last real line: split() leaves an empty final element for a
   # trailing newline, which is not a line of its own.
   last = n
@@ -786,6 +797,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # it ends the string here, as the \n separator below does.
           s = s c
           prev_sig = in_s
+          prev_adj = in_s
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
           in_s = ""
           cur_word = ""
           prev_word = ""
@@ -799,6 +814,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         } else if (c == in_s) {
           s = s c
           prev_sig = c
+          prev_adj = c
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
           in_s = ""
           cur_word = ""
           prev_word = ""
@@ -834,6 +853,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           in_re = 0
           # Value sentinel, not "/": a / after a regex is division.
           prev_sig = "}"
+          prev_adj = "}"
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
           cur_word = ""
           prev_word = ""
           word_dot = 0
@@ -874,20 +897,36 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         # operator: record it with the same value sentinel as a
         # closing regex slash.
         prev_sig = "}"
+        prev_adj = "}"
+        prev_control_close = 0
+        last_paren_control = 0
+        prev_close = ""
       } else if (c == "\"" || c == "'" || (mode == "js" && c == "`")) {
         # A quote outside a comment opens a string.
         s = s c
+        prev_adj = c
+        prev_control_close = 0
+        last_paren_control = 0
+        prev_close = ""
         in_s = c
         cur_word = ""
         prev_word = ""
         sstart = i
         line = substr(line, 2)
-      } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && index(" return typeof case delete void in of instanceof new yield await ", " " eff " ") > 0) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0)))) {
+      } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && index(" return typeof case delete void in of instanceof new yield await else do ", " " eff " ") > 0) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0 || (prev_sig == ")" && prev_control_close) || (prev_sig == "}" && prev_close == "block"))))) {
         # A / where a regex can start, and not // or /* (the guard
         # falls through to the comment branches), opens a regex literal.
+        # A ) closing a control header (if/while/for/switch/catch/with)
+        # and a } closing a block are statement positions, so a / there
+        # opens a regex; a ) or } closing an expression or object literal
+        # is a value, so the / is division (see the tracking below).
         s = s c
         in_re = 1
         in_re_class = 0
+        prev_adj = c
+        prev_control_close = 0
+        last_paren_control = 0
+        prev_close = ""
         cur_word = ""
         prev_word = ""
         word_dot = 0
@@ -911,18 +950,111 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         if (c ~ /[A-Za-z_$]/ || c ~ /[^\000-\177]/) {
           if (cur_word == "") word_dot = (prev_sig == ".")
           cur_word = cur_word c
+          prev_adj = c
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
         } else if (c ~ /[[:space:]]/) {
           if (cur_word != "") {
+            if (cur_word == "function") {
+              func_kw = 1
+              func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+            }
             prev_word = cur_word
             cur_word = ""
           }
           # word_dot persists with prev_word: a flushed property
           # name is still a property name at the next /.
-        } else {
+          # prev_adj clears: only an immediately adjacent second
+          # + or - is a postfix ++/--, not a separate operator.
+          prev_adj = ""
+        } else if (mode == "js" && c == "(") {
+          # Remember whether this paren is a control header so its
+          # closing ) can be told from an expression grouping.
+          eff = (cur_word != "" ? cur_word : prev_word)
+          if (eff == "function") {
+            func_kw = 1
+            func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+          }
+          pdepth++
+          if (func_kw) {
+            pstack[pdepth] = (func_decl ? "funcdecl" : "funcexpr")
+            func_kw = 0
+            func_decl = 0
+          } else {
+            pstack[pdepth] = (eff != "" && !word_dot && index(" if while for switch catch with ", " " eff " ") > 0) ? "control" : "expr"
+          }
           cur_word = ""
           prev_word = ""
           word_dot = 0
           prev_sig = c
+          prev_adj = c
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
+        } else if (mode == "js" && c == "{") {
+          # Remember whether this brace is a block or an object
+          # literal so its closing } can be told apart. A block
+          # follows a control header, else/try/do/finally, or a
+          # statement position; any other context is an expression.
+          eff = (cur_word != "" ? cur_word : prev_word)
+          bdepth++
+          # A { after an expression keyword or any operator is an
+          # object literal; a function/arrow body after a non-control
+          # ) is a value too. A block follows else/try/do/finally, a
+          # control-header ), or a statement position.
+          if (eff != "" && index(" return throw typeof delete void yield await new case in of instanceof ", " " eff " ") > 0) {
+            bstack[bdepth] = "object"
+          } else if ((eff != "" && index(" else try do finally ", " " eff " ") > 0) || prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}" || (prev_sig == ")" && last_paren_control) || (prev_sig == ")" && last_paren_kind == "funcdecl") || (prev_sig == ":" && !(bdepth > 1 && bstack[bdepth-1] == "object"))) {
+            # A : is a label or switch-case block unless the
+            # innermost enclosing brace is an object literal.
+            bstack[bdepth] = "block"
+          } else {
+            bstack[bdepth] = "object"
+          }
+          cur_word = ""
+          prev_word = ""
+          word_dot = 0
+          prev_sig = c
+          prev_adj = c
+          prev_control_close = 0
+          prev_close = ""
+        } else if (mode == "js" && c == ")") {
+          last_paren_kind = (pdepth > 0) ? pstack[pdepth--] : ""
+          prev_control_close = (last_paren_kind == "control") ? 1 : 0
+          last_paren_control = prev_control_close
+          prev_close = ""
+          cur_word = ""
+          prev_word = ""
+          word_dot = 0
+          prev_sig = c
+          prev_adj = c
+        } else if (mode == "js" && c == "}") {
+          prev_close = (bdepth > 0 && (top = bstack[bdepth--]) == "block") ? "block" : "value"
+          prev_control_close = 0
+          cur_word = ""
+          prev_word = ""
+          word_dot = 0
+          prev_sig = c
+          prev_adj = c
+        } else {
+          if (cur_word == "function") {
+            func_kw = 1
+            func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+          }
+          cur_word = ""
+          prev_word = ""
+          word_dot = 0
+          # An adjacent second + or - is postfix ++/--, a value:
+          # record the value sentinel so a following / is division,
+          # not a regex opener (x++ / 2, not x++ /re/).
+          prev_sig = ((c == "+" || c == "-") && prev_adj == c) ? "}" : c
+          # The sentinel doubles as prev_adj, so a third adjacent
+          # + or - is a binary operator again (x+++ /re/ is x++
+          # plus a regex), not another postfix.
+          prev_adj = prev_sig
+          prev_control_close = 0
+          prev_close = ""
         }
         s = s c
         line = substr(line, 2)
@@ -941,6 +1073,9 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     if (i < last) {
       if (in_s != "" && !esc && !esc_nl && !(mode == "js" && in_s == "`")) {
         prev_sig = in_s
+        prev_adj = in_s
+        prev_control_close = 0
+        prev_close = ""
         in_s = ""
         cur_word = ""
         prev_word = ""
@@ -949,11 +1084,21 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       esc_nl = 0
     }
     if (cur_word != "") {
+      if (cur_word == "function") {
+        func_kw = 1
+        func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+      }
       prev_word = cur_word
       cur_word = ""
       # word_dot persists with prev_word: a word flushed at the line
       # end is still a property name for the next line's decision.
+      # An expression keyword at line end is ASI-terminated: a { on
+      # the next line is a block, not return's object (return\n{}).
+      if (index(" return typeof case delete void yield await new throw ", " " prev_word " ") > 0) prev_word = ""
     }
+    # prev_adj does not survive a newline: a + on the next line is
+    # a fresh operator, not a postfix (x+\n+ /re/ is not x++ /re/).
+    prev_adj = ""
     # A regex cannot span lines: reset it at every line boundary,
     # with no verdict, like the string reset above.
     in_re = 0
