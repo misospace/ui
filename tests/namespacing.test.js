@@ -1,7 +1,10 @@
 "use strict";
 
 // Regression tests for the ms- namespacing check in scripts/validate.sh
-// (misospace/ui#17).
+// (misospace/ui#17), plus the design-file discovery for checks 4-5
+// (misospace/ui#57): both gates must scan every file under design/ instead
+// of a hard-coded pair, and only design/tokens.css may carry the ':root'
+// theme scope.
 //
 // The check must reject element selectors, universal/global resets, unscoped
 // comma-separated branches, ':root' outside tokens.css, and custom properties
@@ -12,46 +15,20 @@
 // CI gate rather than a reimplementation of the check.
 //
 // Hermetic: no network, no dependencies beyond node:test. The copy's
-// validate.sh runs the test suite itself (check 11); MS_UI_NAMESPACING_FIXTURE
+// validate.sh runs the test suite itself (check 12); MS_UI_NAMESPACING_FIXTURE
 // tells the copy's namespacing tests to stand down so they do not spawn
 // validate.sh again.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
-
-const REPO = path.join(__dirname, "..");
+const { makeRepoCopy, runValidate } = require("./helpers");
 
 // True inside a fixture copy: its validate.sh is running this suite, and
 // spawning validate.sh from here would recurse. The real suite never sets it.
 const IN_FIXTURE = Boolean(process.env.MS_UI_NAMESPACING_FIXTURE);
 const t = IN_FIXTURE ? test.skip : test;
-
-// Copy the repository (minus .git) into a fresh temp dir; return its root.
-function makeRepoCopy() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ms-namespacing-"));
-  fs.cpSync(REPO, root, {
-    recursive: true,
-    filter: (src) => path.basename(src) !== ".git",
-  });
-  return root;
-}
-
-// Run the copy's validate.sh; return {status, output} with stdout+stderr.
-function runValidate(root) {
-  const result = spawnSync("bash", ["scripts/validate.sh"], {
-    cwd: root,
-    encoding: "utf8",
-    env: { ...process.env, MS_UI_NAMESPACING_FIXTURE: "1" },
-  });
-  return {
-    status: result.status,
-    output: (result.stdout || "") + (result.stderr || ""),
-  };
-}
 
 // Append text to a design file inside the copy.
 function mutateDesign(root, file, text) {
@@ -59,7 +36,7 @@ function mutateDesign(root, file, text) {
 }
 
 t("passes the shipped design assets unchanged", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
   assert.match(output, /namespaced/);
@@ -67,7 +44,7 @@ t("passes the shipped design assets unchanged", () => {
 });
 
 t("rejects an element selector in primitives.css", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\nbutton { color: red; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
@@ -78,7 +55,7 @@ t("rejects an element selector in primitives.css", () => {
 });
 
 t("rejects a universal-selector global reset", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\n* { box-sizing: border-box; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
@@ -86,7 +63,7 @@ t("rejects a universal-selector global reset", () => {
 });
 
 t("rejects an unscoped branch in a comma-separated selector list", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\n.ms-btn, button { color: red; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
@@ -94,7 +71,7 @@ t("rejects an unscoped branch in a comma-separated selector list", () => {
 });
 
 t("rejects an unscoped branch in a multi-line comma-separated selector list", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\n.ms-btn,\nbutton { color: red; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
@@ -102,7 +79,7 @@ t("rejects an unscoped branch in a multi-line comma-separated selector list", ()
 });
 
 t("passes an ms- class comma-separated list across lines", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\n.ms-btn,\n.ms-input { color: red; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
@@ -110,7 +87,7 @@ t("passes an ms- class comma-separated list across lines", () => {
 });
 
 t("passes scoped descendant selectors under an ms- class", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\n.ms-table thead tr { text-align: left; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
@@ -118,7 +95,7 @@ t("passes scoped descendant selectors under an ms- class", () => {
 });
 
 t("rejects an unprefixed custom property in tokens.css", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "tokens.css");
   const css = fs.readFileSync(file, "utf8");
   const mutated = css.replace(":root {\n", ":root {\n  --rogue-token: red;\n");
@@ -133,7 +110,7 @@ t("rejects an unprefixed custom property in tokens.css", () => {
 });
 
 t("rejects an escaped custom property name in tokens.css", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "tokens.css");
   const css = fs.readFileSync(file, "utf8");
   const mutated = css.replace(":root {\n", ":root {\n  --\\72 rogue-token: red;\n");
@@ -148,7 +125,7 @@ t("rejects an escaped custom property name in tokens.css", () => {
 });
 
 t("rejects a non-ASCII custom property name in tokens.css", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "tokens.css");
   const css = fs.readFileSync(file, "utf8");
   const mutated = css.replace(":root {\n", ":root {\n  --rogue-ünicode: red;\n");
@@ -163,7 +140,7 @@ t("rejects a non-ASCII custom property name in tokens.css", () => {
 });
 
 t("passes an escaped --ms- custom property in tokens.css", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "tokens.css");
   const css = fs.readFileSync(file, "utf8");
   // \6d is the CSS escape for 'm', so the decoded name is --ms-compliant.
@@ -176,7 +153,7 @@ t("passes an escaped --ms- custom property in tokens.css", () => {
 });
 
 t("rejects a violation inside an @media block", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "primitives.css");
   const css = fs.readFileSync(file, "utf8");
   const marker = "@media (prefers-reduced-motion: reduce) {";
@@ -188,7 +165,7 @@ t("rejects a violation inside an @media block", () => {
 });
 
 t("reports a file-absolute line number for a violation inside an @media block", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "primitives.css");
   const css = fs.readFileSync(file, "utf8");
   const appended = "\n@media (prefers-reduced-motion: reduce) {\n  button { color: red; }\n}\n";
@@ -206,7 +183,7 @@ t("reports a file-absolute line number for a violation inside an @media block", 
 });
 
 t("reports each selector branch at its own line in a multi-line list", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "primitives.css");
   const css = fs.readFileSync(file, "utf8");
   const appended = "\nbutton,\nulink { color: red; }\n";
@@ -232,7 +209,7 @@ t("reports each selector branch at its own line in a multi-line list", () => {
 });
 
 t("reports each selector branch at its own line inside a nested block", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "primitives.css");
   const css = fs.readFileSync(file, "utf8");
   const appended =
@@ -271,7 +248,7 @@ t("rejects an unscoped selector hidden behind a /* inside a CSS string", () => {
 });
 
 t("rejects a rule hidden behind a statement at-rule", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\n@layer base;\nbutton { color: red; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
@@ -279,7 +256,7 @@ t("rejects a rule hidden behind a statement at-rule", () => {
 });
 
 t("rejects the :root theme scope in primitives.css", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\n:root { color: red; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
@@ -287,7 +264,7 @@ t("rejects the :root theme scope in primitives.css", () => {
 });
 
 t("does not flag selectors or custom properties inside comments", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   mutateDesign(root, "primitives.css", "\n/* button { color: red; } --rogue-token: red; */\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
@@ -295,7 +272,7 @@ t("does not flag selectors or custom properties inside comments", () => {
 });
 
 t("keeps reported line numbers accurate across a multi-line comment", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-namespacing-");
   const file = path.join(root, "design", "primitives.css");
   const css = fs.readFileSync(file, "utf8");
   const appended = "\n/*\n * spans\n * several lines\n */\nbutton { color: red; }\n";
@@ -311,3 +288,102 @@ t("keeps reported line numbers accurate across a multi-line comment", () => {
     )
   );
 });
+
+// Discovery (misospace/ui#57): checks 4-5 must gate every design file, not
+// just the hard-coded tokens.css/primitives.css pair. The self-containment
+// (check 4) cases live here because this file's harness already runs the
+// real validate.sh against a mutated repo copy.
+
+t("rejects @import in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), '\n@import "other.css";\n');
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design assets reference external resources/);
+});
+
+t("rejects url() in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(
+    path.join(root, "design", "extra.css"),
+    "\n.ms-card { background: url(x.png); }\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design assets reference external resources/);
+});
+
+t("rejects an http(s) URL in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(
+    path.join(root, "design", "extra.css"),
+    "\n/* docs: https://example.com/icons */\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: design assets reference external resources/);
+});
+
+t("rejects an unscoped selector in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), "\nbutton { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:\d+: selector "button" is not scoped under an ms- class/
+  );
+});
+
+t("rejects an unprefixed custom property in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(
+    path.join(root, "design", "extra.css"),
+    "\n.ms-card { --rogue-token: red; }\n"
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:\d+: custom property --rogue-token is not prefixed --ms-/
+  );
+});
+
+t("rejects the :root theme scope in a new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), "\n:root { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(
+    output,
+    /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:\d+: selector ":root" is not scoped under an ms- class/
+  );
+});
+
+t("passes a scoped new design CSS file", () => {
+  const root = makeRepoCopy();
+  fs.writeFileSync(path.join(root, "design", "extra.css"), "\n.ms-card { color: red; }\n");
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /All checks passed\./);
+});
+
+// The scan fails closed on a discovered file it cannot read: scanning it
+// empty would let a violating file through. Skipped under root, where a
+// 0o000 file is still readable.
+t(
+  "rejects an unreadable new design CSS file",
+  { skip: typeof process.geteuid === "function" && process.geteuid() === 0 },
+  () => {
+    const root = makeRepoCopy();
+    const file = path.join(root, "design", "extra.css");
+    fs.writeFileSync(file, "\n.ms-card { color: red; }\n");
+    fs.chmodSync(file, 0o000);
+    const { status, output } = runValidate(root);
+    assert.equal(status, 1, output);
+    assert.match(
+      output,
+      /FAIL: design CSS breaks the ms- namespacing contract:\ndesign\/extra\.css:0: cannot read the file/
+    );
+  }
+);

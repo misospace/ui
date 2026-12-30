@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # CI-equivalent checks for misospace/ui. Mirrors .github/workflows/ci.yaml.
-# Dependency-free: bash + grep/sed/awk/find; the JSON/version checks run
-# on python3 (stdlib only) or node, whichever is present — both are
+# Dependency-free: bash + grep/sed/sort/awk/find; the JSON/version checks
+# run on python3 (stdlib only) or node, whichever is present — both are
 # preinstalled on CI runners. Locally, they warn + skip only when neither is.
 #
 set -euo pipefail
@@ -78,14 +78,18 @@ else
 fi
 
 # 4. design/ is self-contained: no external resources, no network access,
-#    no framework leakage. Consumers bundle these files offline.
-if grep -RniE '@import|url\(|https?://' design/tokens.css design/primitives.css; then
-  fail "design CSS references external resources"
+#    no framework leakage. Consumers bundle these files offline. The scan
+#    discovers every file under design/ — recursive grep, the same discovery
+#    the token scan below uses — so a new file is gated from the day it
+#    lands. -r (not -R) skips symlinks, FIFOs, and devices instead of
+#    following or blocking on them.
+if grep -rniE '@import|url\(|https?://' design/; then
+  fail "design assets reference external resources"
 fi
 if grep -RniE 'fetch\(|XMLHttpRequest|import[ (]|require\(|document\.write|https?://' design/theme.js; then
   fail "design/theme.js reaches the network or uses dynamic loading"
 fi
-if grep -RniE 'tailwind|react|vue|angular|jquery|bootstrap' design/; then
+if grep -rniE 'tailwind|react|vue|angular|jquery|bootstrap' design/; then
   fail "design assets mention a frontend framework"
 fi
 ok "design assets are self-contained"
@@ -94,9 +98,21 @@ ok "design assets are self-contained"
 #    shipped CSS is scoped under an ms- class, ':root' is the theme scope in
 #    tokens.css only, and every custom property is prefixed --ms-. Element
 #    selectors, universal/global resets, and unscoped comma-separated branches
-#    fail here — including inside @media blocks. tests/namespacing.test.js is
-#    the regression coverage for this check.
-if ! namespacing_violations="$(awk -v tokens=design/tokens.css -v primitives=design/primitives.css -f - <<'AWK'
+#    fail here — including inside @media blocks. The scan discovers every CSS
+#    file under design/ (one path per line, regular files only: symlinks,
+#    FIFOs, and devices are not shipped assets and must not block or bypass
+#    the scan), so a new file is gated from the day it lands. ':root' policy:
+#    design/tokens.css is the only discovered file that may carry the ':root'
+#    theme scope; every other discovered CSS file must scope every selector
+#    under an ms- class. tests/namespacing.test.js is the regression coverage
+#    for this check.
+if ! design_css_files="$(find design -type f -iname '*.css' | LC_ALL=C sort)"; then
+  fail "cannot list the CSS files under design/"
+fi
+if [ -z "$design_css_files" ]; then
+  fail "no CSS files found under design/"
+fi
+if ! namespacing_violations="$(MS_UI_DESIGN_CSS="$design_css_files" awk -f - <<'AWK'
 function report(path, line, msg) {
   printf "%s:%d: %s\n", path, line, msg
   nv++
@@ -403,9 +419,19 @@ function walk(css, path, allow_root, base,   pos, n, brace, prelude, end, depth,
   }
 }
 
-function process(path, allow_root,   css, line) {
+function process(path, allow_root,   css, line, rc) {
   css = ""
-  while ((getline line < path) > 0) css = css line "\n"
+  rc = getline line < path
+  if (rc < 0) {
+    # The file cannot be read: fail closed instead of scanning it empty.
+    close(path)
+    report(path, 0, "cannot read the file")
+    return
+  }
+  while (rc > 0) {
+    css = css line "\n"
+    rc = getline line < path
+  }
   close(path)
   css = strip_comments(css)
   check_custom_props(css, path)
@@ -414,9 +440,14 @@ function process(path, allow_root,   css, line) {
 
 BEGIN {
   nv = 0
-  # tokens.css carries the ':root' theme scope; primitives.css may not.
-  process(tokens, 1)
-  process(primitives, 0)
+  # MS_UI_DESIGN_CSS carries the discovered CSS files, one path per line.
+  # Only design/tokens.css may carry the ':root' theme scope; every other
+  # discovered file is processed without it.
+  nf = split(ENVIRON["MS_UI_DESIGN_CSS"], files, "\n")
+  for (i = 1; i <= nf; i++) {
+    if (files[i] == "") continue
+    process(files[i], files[i] == "design/tokens.css" ? 1 : 0)
+  }
   if (nv > 0) exit 1
 }
 AWK
@@ -1624,12 +1655,223 @@ $(grep '^CLASS_UNLOADED ' <<<"$scan" | sed -E 's/^CLASS_UNLOADED ([^ ]+) ([^ ]+)
 fi
 ok "reference page loads the shipped assets"
 
-# 9. License is AGPL-3.0.
+# 9. The reference page's shell version labels match version.txt. The
+#    ms-shell-meta labels in the page header (desktop bar and collapsed mobile
+#    nav) carry the current version by hand; a release bumps version.txt and
+#    these labels must follow. Every element whose class list carries the
+#    ms-shell-meta token must read v<version> exactly, and the page must carry
+#    at least one — a missing or blanked-out label is a failure, not a pass.
+#    The awk pass reads the markup the way a browser would, not the way one
+#    regex happens to match: comments are stripped first (a commented-out
+#    label is not a label), tags may span lines and carry any attributes, the
+#    class list is matched token by token, and script/style content is text,
+#    not markup. A label element the scan cannot read as plain text —
+#    self-closing, nested, or unclosed — is reported as unrecognized markup,
+#    so markup drift fails the gate instead of slipping past it.
+#    tests/validate-shell-version.test.js is the regression coverage.
+expected_label="v$(tr -d '[:space:]' < version.txt)"
+label_verdict="$(awk -v page=reference/index.html -v expected="$expected_label" -f - <<'AWK' || true
+# Strip HTML comments, keeping every newline inside them so reported line
+# numbers stay file-absolute.
+function strip_comments(html,   out, i, n, seg, end, span, k, c, nl) {
+  out = ""
+  n = length(html)
+  i = 1
+  while (i <= n) {
+    seg = index(substr(html, i), "<!--")
+    if (seg == 0) {
+      out = out substr(html, i)
+      break
+    }
+    out = out substr(html, i, seg - 1)
+    i = i + seg + 3
+    end = index(substr(html, i), "-->")
+    if (end == 0) break
+    span = substr(html, i, end + 2)
+    k = gsub(/\n/, "\n", span)
+    nl = ""
+    for (c = 0; c < k; c++) nl = nl "\n"
+    out = out nl
+    i = i + end + 2
+  }
+  return out
+}
+
+function trim(s) {
+  gsub(/^[[:space:]]+/, "", s)
+  gsub(/[[:space:]]+$/, "", s)
+  return s
+}
+
+# 1-based line number of byte position pos in html.
+function line_of(html, pos,   c, k) {
+  k = 1
+  for (c = 1; c < pos; c++)
+    if (substr(html, c, 1) == "\n") k++
+  return k
+}
+
+# Parse a tag's attribute region into the parallel arrays ATTR_NAME[] and
+# ATTR_VAL[]; return the count. Quoted values are consumed whole, so a quote
+# inside a value cannot end an attribute or fake a later one.
+function parse_attrs(tag,   i, L, c, name, val, q, start, count) {
+  count = 0
+  i = 1
+  L = length(tag)
+  while (i <= L) {
+    c = substr(tag, i, 1)
+    if (c !~ /[A-Za-z_:]/) { i++; continue }
+    name = ""
+    while (i <= L && substr(tag, i, 1) ~ /[A-Za-z0-9_:.-]/) {
+      name = name substr(tag, i, 1)
+      i++
+    }
+    while (i <= L && substr(tag, i, 1) ~ /[[:space:]]/) i++
+    val = ""
+    if (i <= L && substr(tag, i, 1) == "=") {
+      i++
+      while (i <= L && substr(tag, i, 1) ~ /[[:space:]]/) i++
+      if (i <= L && (substr(tag, i, 1) == "\"" || substr(tag, i, 1) == "'")) {
+        q = substr(tag, i, 1)
+        i++
+        start = i
+        while (i <= L && substr(tag, i, 1) != q) i++
+        val = substr(tag, start, i - start)
+        if (i <= L) i++
+      } else {
+        start = i
+        while (i <= L && substr(tag, i, 1) !~ /[[:space:]]/) i++
+        val = substr(tag, start, i - start)
+      }
+    }
+    count++
+    ATTR_NAME[count] = name
+    ATTR_VAL[count] = val
+  }
+  return count
+}
+
+# True when the tag's class attribute lists the exact token ms-shell-meta.
+function has_label_class(tag,   k, count, j, ncls, classes) {
+  count = parse_attrs(tag)
+  for (k = 1; k <= count; k++) {
+    if (tolower(ATTR_NAME[k]) != "class") continue
+    ncls = split(ATTR_VAL[k], classes, /[[:space:]]+/)
+    for (j = 1; j <= ncls; j++)
+      if (classes[j] == "ms-shell-meta") return 1
+  }
+  return 0
+}
+
+BEGIN {
+  html = ""
+  while ((getline line < page) > 0) html = html line "\n"
+  close(page)
+  html = strip_comments(html)
+  n = length(html)
+  i = 1
+  while (i <= n) {
+    if (substr(html, i, 1) != "<" || substr(html, i + 1, 1) !~ /[A-Za-z]/) {
+      i++
+      continue
+    }
+    # An element tag: name, then the attribute region up to the ">". Quoted
+    # values are skipped whole, so a ">" inside one does not end the tag and
+    # a tag may span lines.
+    j = i + 1
+    name = ""
+    while (j <= n && substr(html, j, 1) ~ /[A-Za-z0-9-]/) {
+      name = name substr(html, j, 1)
+      j++
+    }
+    tag = ""
+    self_closing = 0
+    while (j <= n) {
+      c = substr(html, j, 1)
+      if (c == "\"" || c == "'") {
+        tag = tag c
+        j++
+        while (j <= n) {
+          tag = tag substr(html, j, 1)
+          if (substr(html, j, 1) == c) { j++; break }
+          j++
+        }
+        continue
+      }
+      if (c == ">") {
+        if (length(tag) > 0 && substr(tag, length(tag), 1) == "/") self_closing = 1
+        j++
+        break
+      }
+      tag = tag c
+      j++
+    }
+    if (j > n) break
+    # Raw-text elements: their content is text, not markup — not even
+    # comments. Skip past the matching close tag.
+    lname = tolower(name)
+    if (lname == "script" || lname == "style" || lname == "textarea" || lname == "title") {
+      k = index(tolower(substr(html, j)), "</" lname)
+      if (k == 0) break
+      gt = index(substr(html, j + k - 1), ">")
+      if (gt == 0) break
+      i = j + k + gt - 1
+      continue
+    }
+    if (!has_label_class(tag)) { i = j; continue }
+    n_lab++
+    if (self_closing) {
+      unrec = unrec sprintf(" <self-closing %s element, line %d>", name, line_of(html, i))
+      i = j
+      continue
+    }
+    # A label's content is plain text up to the next "<", then its close tag.
+    # Anything else — nested elements, a missing or mismatched close tag — is
+    # markup this check cannot read as a version.
+    textstart = j
+    while (j <= n && substr(html, j, 1) != "<") j++
+    text = substr(html, textstart, j - textstart)
+    if (substr(html, j, 2) == "</") {
+      k = index(substr(html, j), ">")
+      if (k > 0 && tolower(trim(substr(html, j + 2, k - 3))) == tolower(name)) {
+        j = j + k
+        t = trim(text)
+        if (t != expected)
+          bad = bad sprintf(" <line %d> <%s> reads \"%s\"", line_of(html, i), name, t)
+        i = j
+        continue
+      }
+    }
+    unrec = unrec sprintf(" <line %d> <%s> has no plain-text version content", line_of(html, i), name)
+    i = j
+  }
+  if (n_lab == 0) print "NO_LABELS"
+  else if (unrec != "") print "UNRECOGNIZED" unrec
+  else if (bad != "") print "MISMATCH" bad
+  else print "OK"
+}
+AWK
+)"
+case "$label_verdict" in
+  OK) ok "reference page shell version labels match version.txt" ;;
+  NO_LABELS) fail "reference/index.html has no ms-shell-meta version label" ;;
+  UNRECOGNIZED*)
+    fail "reference page has ms-shell-meta label markup the version check cannot verify (expected $expected_label):
+${label_verdict#UNRECOGNIZED }"
+    ;;
+  MISMATCH*)
+    fail "reference page shell version label(s) do not match version.txt (expected $expected_label):
+${label_verdict#MISMATCH }"
+    ;;
+  *) fail "shell version label check produced an unexpected result: $label_verdict" ;;
+esac
+
+# 10. License is AGPL-3.0.
 head -1 LICENSE | grep -q 'GNU AFFERO GENERAL PUBLIC LICENSE' ||
   fail "LICENSE is not the AGPL text"
 ok "LICENSE is AGPL-3.0"
 
-# 10. theme.js syntax (node is preinstalled on CI runners; optional locally).
+# 11. theme.js syntax (node is preinstalled on CI runners; optional locally).
 if command -v node > /dev/null 2>&1; then
   node --check design/theme.js || fail "design/theme.js has a syntax error"
   ok "theme.js syntax"
@@ -1637,8 +1879,8 @@ else
   echo "warn: node not found; skipping theme.js syntax check"
 fi
 
-# 11. Regression tests (node:test, zero dependencies; same node availability
-#     rule as check 10. CI runs these as a hard gate either way.)
+# 12. Regression tests (node:test, zero dependencies; same node availability
+#     rule as check 11. CI runs these as a hard gate either way.)
 if command -v node > /dev/null 2>&1; then
   node --test tests/*.test.js || fail "regression tests failed"
   ok "regression tests"
