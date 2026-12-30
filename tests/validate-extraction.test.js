@@ -1723,6 +1723,115 @@ t("fails when a class appears only in an at-rule selector condition", () => {
   assert.match(output, /ms-prelude-only \(reference\/index\.html:\d+\)/);
 });
 
+t("fails when a stray quote in an end-tag name hides a comment with fake asset tags", () => {
+  const root = makeRepoCopy();
+  // A "/" ends the tag name only in the name region: </div"foo> is one
+  // end tag named div"foo, so the "<!--" after it opens a real comment
+  // and the asset tags inside it never load. A pre-pass that ends the
+  // name at the "/" and opens a quoted value at the stray quote desyncs
+  // and leaves the comment unstripped, counting the fake assets.
+  // (misospace/ui#56)
+  const html = readPage(root);
+  let mutated = html
+    .replace(/\n\s*<link[^>]*design\/tokens\.css[^>]*>/, "")
+    .replace(/\n\s*<link[^>]*design\/primitives\.css[^>]*>/, "")
+    .replace(/\n\s*<script[^>]*design\/theme\.js[^>]*><\/script>/, "");
+  assert.notEqual(mutated, html, "asset load tags not found");
+  const fake =
+    '\n    </div"foo> <!-- <link rel="stylesheet" href="../design/tokens.css"> ' +
+    '<link rel="stylesheet" href="../design/primitives.css"> ' +
+    '<script src="../design/theme.js"></script> -->\n';
+  mutated = mutated.replace(/(<body[^>]*>)/, "$1" + fake);
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
+t("fails when an undefined class follows an unquoted value with an equals sign and a quote", () => {
+  const root = makeRepoCopy();
+  // data-x=foo="x is one unquoted value: the second "=" and the quote
+  // are value characters (the first "=" already moved to the unquoted
+  // value, and a quote opens a value only in before-value position), so
+  // the div ends at the ">" after x and the following tags are walked
+  // separately, surfacing the undefined class. A collector that opens a
+  // quoted value on any "=" pairs the div's quote with <b>'s title
+  // quote and ends the div at <b>'s ">", leaving a bare <span class="
+  // whose class value then pairs with the real span's class quote and
+  // hides the class. (misospace/ui#56)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <div data-x=foo="x> <b title="t> <span class=" <span class="ms-no-such-class"></span>"></div>'
+  );
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when an undefined class follows a name ending in / before an equals sign and quote", () => {
+  const root = makeRepoCopy();
+  // A "/" in attribute-name state reconsumes in after-attribute-name, then
+  // the self-closing state reconsumes the next character in
+  // before-attribute-name: in <div foo/="> the "=" starts a new attribute
+  // named "=", the quote is a name character, and the div ends at ">".
+  // Sending "/" to after-attribute-name instead would read "=" as opening
+  // a value and swallow the span as a quoted value. (misospace/ui#56)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <div foo/="> <span class="ms-no-such-class"></span> </div>'
+  );
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails explicitly when an end tag with = =\" opens an unterminated quoted value", () => {
+  const root = makeRepoCopy();
+  // Per HTML Standard 13.2.5.32-35, in </div = ="a> the first "=" starts
+  // a name, whitespace moves to after-name, and the second "=" moves to
+  // before-value, so the quote opens a "..." value. The span's single
+  // quotes do not close a double-quoted value, so the end tag never
+  // finishes. The snippet goes at end of file: a double quote later in
+  // the page would close the value and end the tag at the next ">".
+  // (misospace/ui#56)
+  fs.appendFileSync(
+    path.join(root, PAGE),
+    '\n    </div = ="a> <span class=\'ms-no-such-class\'></span>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page has markup the scan cannot verify:/);
+  assert.match(output, /reference\/index\.html:\d+ <\/div end tag is never finished/);
+});
+
+t("passes when a stray quote in an unquoted attribute value precedes a defined class", () => {
+  const root = makeRepoCopy();
+  // A quote in an unquoted value is a literal character: the tag ends at
+  // the next ">", the span after it is real markup, and ms-badge is
+  // defined, so the gate must stay green. The trailing quote rebalances
+  // the quote pairing of check 9's separate, naive tag collector (not
+  // part of this change), the same way the existing unquoted-quote test
+  // does; the checks 6-8 parsers read the quote as a value character.
+  // (misospace/ui#56)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <div data-x=foo"bar> <span class="ms-badge"></span> "</div>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
