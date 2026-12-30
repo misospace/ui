@@ -1324,6 +1324,109 @@ t("fails when an undefined token follows a regex after else", () => {
   assert.match(output, /FAIL: undefined tokens used:/);
 });
 
+t("fails when an undefined token follows a regex after throw", () => {
+  const root = makeRepoCopy();
+  // throw takes an expression, so the / after it opens a regex: the //
+  // inside /[//]/ is regex text, not a line comment, and the var()
+  // after it is real code. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'throw /[//]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a function expression thrown is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // throw function(){} is an expression, not a declaration: the /
+  // after its body is division, so the trailing // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'throw function() { } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after export default", () => {
+  const root = makeRepoCopy();
+  // export default takes an expression, so the / after default opens
+  // a regex and the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'export default /[//]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a function expression as export default is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // export default function(){} is an expression, not a declaration:
+  // the / after its body is division, so the trailing // is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'export default function() { } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an object literal as export default is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // export default {a:1} is an object literal: the / after its }
+  // is division, not a regex opener.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'export default { a: 1 } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a spread operator", () => {
+  const root = makeRepoCopy();
+  // ... takes an expression, so the / after it opens a regex and the
+  // var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var a = [.../[//]/]; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a decimal point is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // A single dot is a value marker, not the spread operator: the /
+  // after 1. is division and the trailing // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = 1. / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a member named like a keyword follows a decimal point and is divided", () => {
+  const root = makeRepoCopy();
+  // 1..default is a decimal point plus member access, not the spread
+  // operator: the / is division and the trailing // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = 1..default / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails when an undefined token follows a regex after a label block", () => {
   const root = makeRepoCopy();
   // foo: {} is a labeled block, not an object literal: the / after
