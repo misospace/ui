@@ -384,10 +384,16 @@ ok "design CSS selectors and custom properties are namespaced"
 #    string starts no comment. CSS inside <style>...</style> blocks in
 #    every *.html file under reference/ uses the same awk pass (mode
 #    html, case-insensitive tags with attributes allowed, CSS state
-#    reset at </style>); the pass reads the whole file before scanning,
-#    so a <style> or </style> tag may span lines. An unterminated tag
-#    leaves the remainder raw, so a var() after it is not stripped.
-#    All other reference content -- scripts,
+#    reset at </style>, and a </style> inside a CSS string or comment
+#    closes nothing); the pass reads the whole file before scanning,
+#    so a <style> or </style> tag may span lines. Outside <style>, a
+#    tag is recognised only in markup context: <!-- --> comments are
+#    skipped whole, other tags are consumed whole (quoted attribute
+#    values included, so a <style> inside an attribute value opens
+#    nothing), and script/textarea/title/xmp/iframe/noembed/noframes
+#    content is raw text, so a <style> inside it opens nothing. An
+#    unterminated comment or tag leaves the remainder raw, so a var()
+#    after it is not stripped. All other reference content -- scripts,
 #    inline style="..." attributes, non-HTML files -- and design/*.js
 #    stay raw, since JS strings can carry CSS the browser applies.
 #    Discovery mirrors check 5.
@@ -411,32 +417,89 @@ function find_tag_end(s, start,   tag_end_j, tag_end_c, tag_end_q) {
 function is_open_style(s, i,   nxt) {
   if (tolower(substr(s, i, 6)) != "<style") return 0
   nxt = substr(s, i + 6, 1)
-  return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">"
+  return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">" || nxt == "/"
 }
 function is_close_style(s, i,   nxt) {
   if (tolower(substr(s, i, 7)) != "</style") return 0
   nxt = substr(s, i + 7, 1)
-  return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">"
+  return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">" || nxt == "/"
+}
+function is_close_tag(s, i, name,   nxt) {
+  if (tolower(substr(s, i, length(name) + 2)) != "</" name) return 0
+  nxt = substr(s, i + length(name) + 2, 1)
+  return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">" || nxt == "/"
+}
+function tag_name(s, i,   j, nm) {
+  j = i + 1
+  if (substr(s, j, 1) == "/") return ""
+  nm = ""
+  while (j <= length(s) && substr(s, j, 1) ~ /[A-Za-z0-9-]/) {
+    nm = nm substr(s, j, 1); j++
+  }
+  return tolower(nm)
+}
+function is_markup_start(s, i,   nxt) {
+  if (i >= length(s)) return 0
+  nxt = substr(s, i + 1, 1)
+  return nxt ~ /[A-Za-z]/ || nxt == "!" || nxt == "?" || \
+         (nxt == "/" && i + 1 < length(s) && substr(s, i + 2, 1) ~ /[A-Za-z]/)
+}
+function is_rawtext(name) {
+  return name == "script" || name == "textarea" || name == "title" || \
+         name == "xmp" || name == "iframe" || name == "noembed" || name == "noframes"
 }
 BEGIN { whole = "" }
 { whole = whole $0 "\n" }
 END {
   in_comment = 0; in_string = ""; in_style = (mode == "html") ? 0 : 1
+  rawtext = ""
   out = ""; i = 1; len = length(whole)
   while (i <= len) {
     if (!in_style) {
-      if (substr(whole, i, 1) == "<" && is_open_style(whole, i)) {
-        tag_end = find_tag_end(whole, i + 6)
+      if (rawtext != "") {
+        if (substr(whole, i, 1) == "<" && is_close_tag(whole, i, rawtext)) {
+          tag_end = find_tag_end(whole, i + 1)
+          if (tag_end > 0) {
+            out = out substr(whole, i, tag_end - i + 1)
+            rawtext = ""; i = tag_end + 1; continue
+          }
+          out = out substr(whole, i); break
+        }
+        out = out substr(whole, i, 1); i++; continue
+      }
+      if (substr(whole, i, 4) == "<!--") {
+        j = i + 4; end = 0
+        while (j + 2 <= len) {
+          if (substr(whole, j, 3) == "-->") { end = j; break }
+          j++
+        }
+        if (end > 0) {
+          out = out substr(whole, i, end - i + 3)
+          i = end + 3; continue
+        }
+        out = out substr(whole, i); break
+      }
+      if (substr(whole, i, 1) == "<" && is_markup_start(whole, i)) {
+        if (is_open_style(whole, i)) {
+          tag_end = find_tag_end(whole, i + 6)
+          if (tag_end > 0) {
+            out = out substr(whole, i, tag_end - i + 1)
+            in_style = 1; in_comment = 0; in_string = ""
+            i = tag_end + 1; continue
+          }
+          out = out substr(whole, i); break
+        }
+        tag_end = find_tag_end(whole, i + 1)
         if (tag_end > 0) {
           out = out substr(whole, i, tag_end - i + 1)
-          in_style = 1; in_comment = 0; in_string = ""
+          if (is_rawtext(tag_name(whole, i))) rawtext = tag_name(whole, i)
           i = tag_end + 1; continue
         }
         out = out substr(whole, i); break
       }
       out = out substr(whole, i, 1); i++; continue
     }
-    if (mode == "html" && substr(whole, i, 1) == "<" && is_close_style(whole, i)) {
+    if (mode == "html" && substr(whole, i, 1) == "<" && !in_string && !in_comment && is_close_style(whole, i)) {
       tag_end = find_tag_end(whole, i + 7)
       if (tag_end > 0) {
         out = out substr(whole, i, tag_end - i + 1)

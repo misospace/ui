@@ -244,6 +244,66 @@ t("fails when a split opening <style> tag contains a real undefined var outside 
   assert.match(output, /--ms-no-such-split-open-real/);
 });
 
+t("fails when a <style> inside an HTML comment precedes a var() in a script string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The <style> sits inside <!-- -->, so it opens no style block; the
+  // following <script> content stays raw and its var() is a real use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<!-- <style> -->\n<script>const css = "color: var(--ms-no-such-after-commented-style)";</script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-commented-style/);
+});
+
+t("fails when a <style> inside a quoted attribute precedes a var() in a script string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The <style> sits inside a quoted attribute value, not markup, so it
+  // opens no style block; the following <script> content stays raw.
+  append(
+    root,
+    "reference/index.html",
+    '\n<div title="<style>">\n<script>const css = "color: var(--ms-no-such-after-attr-style)";</script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-attr-style/);
+});
+
+t("fails when a <style> literal inside a script string precedes a var() in the script", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // <script> content is raw text: a "<style>" string inside it opens no
+  // style block, so the var() in the same script stays raw.
+  append(
+    root,
+    "reference/index.html",
+    '\n<script>const tag = "<style>"; const css = "color: var(--ms-no-such-after-script-literal)";</script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-script-literal/);
+});
+
+t("passes when a </style> inside a CSS string does not close the style block", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The </style> sits inside a CSS string, so it closes nothing; the
+  // following var() is still inside the style block and still string
+  // content, not a use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style>\n.ms-extraction-test { content: "</style>"; content: "var(--ms-no-such-after-close-in-string)"; }\n</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy("ms-validate-token-strings-");
   const { status, output } = runValidate(root);
