@@ -376,51 +376,136 @@ ok "design CSS selectors and custom properties are namespaced"
 #    /* */ comments and quoted strings (a backslash escapes the next
 #    character, so an escaped quote does not end a string; an unescaped
 #    newline ends a string as a bad-string, while a backslash-newline
-#    line continuation keeps it open) and emits every other character.
-#    Comments and strings are tracked together, so a quote inside a
-#    comment opens no string and a /* inside a string starts no comment.
-#    Other files (design/*.js, the reference page) are scanned raw as
-#    before: JS strings can carry CSS the browser applies, and HTML
-#    text is not CSS. CSS discovery mirrors check 5.
+#    line continuation keeps it open; outside strings and comments a
+#    backslash likewise consumes the next character, so \" opens no
+#    string and \\ still lets a following quote open one) and emits
+#    every other character. Comments and strings are tracked together,
+#    so a quote inside a comment opens no string and a /* inside a
+#    string starts no comment. CSS inside <style>...</style> blocks in
+#    every *.html file under reference/ uses the same awk pass (mode
+#    html, case-insensitive tags with attributes allowed, CSS state
+#    reset at </style>); the pass reads the whole file before scanning,
+#    so a <style> or </style> tag may span lines. An unterminated tag
+#    leaves the remainder raw, so a var() after it is not stripped.
+#    All other reference content -- scripts,
+#    inline style="..." attributes, non-HTML files -- and design/*.js
+#    stay raw, since JS strings can carry CSS the browser applies.
+#    Discovery mirrors check 5.
+css_strip_awk=$(cat <<'AWK'
+function find_tag_end(s, start,   tag_end_j, tag_end_c, tag_end_q) {
+  tag_end_j = start
+  while (tag_end_j <= length(s)) {
+    tag_end_c = substr(s, tag_end_j, 1)
+    if (tag_end_c == "\"" || tag_end_c == "\047") {
+      tag_end_q = tag_end_c
+      tag_end_j++
+      while (tag_end_j <= length(s) && substr(s, tag_end_j, 1) != tag_end_q) tag_end_j++
+      if (tag_end_j <= length(s)) tag_end_j++
+      continue
+    }
+    if (tag_end_c == ">") return tag_end_j
+    tag_end_j++
+  }
+  return 0
+}
+function is_open_style(s, i,   nxt) {
+  if (tolower(substr(s, i, 6)) != "<style") return 0
+  nxt = substr(s, i + 6, 1)
+  return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">"
+}
+function is_close_style(s, i,   nxt) {
+  if (tolower(substr(s, i, 7)) != "</style") return 0
+  nxt = substr(s, i + 7, 1)
+  return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">"
+}
+BEGIN { whole = "" }
+{ whole = whole $0 "\n" }
+END {
+  in_comment = 0; in_string = ""; in_style = (mode == "html") ? 0 : 1
+  out = ""; i = 1; len = length(whole)
+  while (i <= len) {
+    if (!in_style) {
+      if (substr(whole, i, 1) == "<" && is_open_style(whole, i)) {
+        tag_end = find_tag_end(whole, i + 6)
+        if (tag_end > 0) {
+          out = out substr(whole, i, tag_end - i + 1)
+          in_style = 1; in_comment = 0; in_string = ""
+          i = tag_end + 1; continue
+        }
+        out = out substr(whole, i); break
+      }
+      out = out substr(whole, i, 1); i++; continue
+    }
+    if (mode == "html" && substr(whole, i, 1) == "<" && is_close_style(whole, i)) {
+      tag_end = find_tag_end(whole, i + 7)
+      if (tag_end > 0) {
+        out = out substr(whole, i, tag_end - i + 1)
+        in_style = 0; in_comment = 0; in_string = ""
+        i = tag_end + 1; continue
+      }
+      out = out substr(whole, i); break
+    }
+    c = substr(whole, i, 1)
+    if (in_comment) {
+      if (c == "*" && i < len && substr(whole, i + 1, 1) == "/") { in_comment = 0; i += 2 } else i++
+      continue
+    }
+    if (in_string != "") {
+      if (c == "\\") {
+        if (i < len) i += 2; else i++
+        continue
+      }
+      if (c == "\n") { in_string = ""; i++; continue }
+      if (c == in_string) { in_string = ""; i++; continue }
+      i++; continue
+    }
+    if (c == "/" && i < len && substr(whole, i + 1, 1) == "*") { in_comment = 1; i += 2; continue }
+    if (c == "\"" || c == "\047") { in_string = c; i++; continue }
+    if (c == "\\") {
+      if (i < len) { out = out c substr(whole, i + 1, 1); i += 2 } else { out = out c; i++ }
+      continue
+    }
+    out = out c; i++
+  }
+  printf "%s", out
+}
+AWK
+)
 if ! design_css_files="$(find design -type f -iname '*.css' | LC_ALL=C sort)"; then
   fail "cannot list the CSS files under design/"
+fi
+if [ -z "$design_css_files" ]; then
+  fail "no CSS files found under design/"
 fi
 if ! design_other_files="$(find design -type f ! -iname '*.css' | LC_ALL=C sort)"; then
   fail "cannot list the non-CSS files under design/"
 fi
+if ! reference_html_files="$(find reference -type f -iname '*.html' | LC_ALL=C sort)"; then
+  fail "cannot list the HTML files under reference/"
+fi
+if [ -z "$reference_html_files" ]; then
+  fail "no HTML files found under reference/"
+fi
+if ! reference_other_files="$(find reference -type f ! -iname '*.html' | LC_ALL=C sort)"; then
+  fail "cannot list the non-HTML files under reference/"
+fi
 css_used="$(while IFS= read -r css_file; do
   [ -n "$css_file" ] || continue
-  awk '
-    BEGIN { in_comment = 0; in_string = "" }
-    {
-      out = ""; i = 1; len = length($0); escaped_nl = 0
-      while (i <= len) {
-        c = substr($0, i, 1)
-        if (in_comment) {
-          if (c == "*" && i < len && substr($0, i + 1, 1) == "/") { in_comment = 0; i += 2 } else i++
-          continue
-        }
-        if (in_string != "") {
-          if (c == "\\") {
-            if (i == len) { escaped_nl = 1; i++ } else i += 2
-            continue
-          }
-          if (c == in_string) { in_string = ""; i++; continue }
-          i++; continue
-        }
-        if (c == "/" && i < len && substr($0, i + 1, 1) == "*") { in_comment = 1; i += 2; continue }
-        if (c == "\"" || c == "\047") { in_string = c; i++; continue }
-        out = out c; i++
-      }
-      if (in_string != "" && !escaped_nl) in_string = ""
-      print out
-    }
-  ' "$css_file" | grep -oE 'var\(--ms-[A-Za-z0-9_-]+' | sed 's/^var(//' || true
+  awk -v mode=css "$css_strip_awk" "$css_file" | grep -oE 'var\(--ms-[A-Za-z0-9_-]+' | sed 's/^var(//' || true
 done <<< "$design_css_files" | LC_ALL=C sort -u || true)"
 other_used="$( { while IFS= read -r other_file; do
   [ -n "$other_file" ] || continue
   grep -hoE 'var\(--ms-[A-Za-z0-9_-]+' "$other_file" || true
-done <<< "$design_other_files"; grep -rhoE 'var\(--ms-[A-Za-z0-9_-]+' reference/ || true; } | sed 's/^var(//' | LC_ALL=C sort -u || true)"
+done <<< "$design_other_files"
+while IFS= read -r html_file; do
+  [ -n "$html_file" ] || continue
+  awk -v mode=html "$css_strip_awk" "$html_file" | grep -oE 'var\(--ms-[A-Za-z0-9_-]+' || true
+done <<< "$reference_html_files"
+while IFS= read -r ref_file; do
+  [ -n "$ref_file" ] || continue
+  grep -hoE 'var\(--ms-[A-Za-z0-9_-]+' "$ref_file" || true
+done <<< "$reference_other_files"
+} | sed 's/^var(//' | LC_ALL=C sort -u || true)"
 used_tokens="$( { printf '%s\n' "$css_used" "$other_used"; } | grep -v '^$' | LC_ALL=C sort -u || true )"
 defined_tokens="$(grep -hoE '^[[:space:]]*--ms-[A-Za-z0-9_-]+:' design/tokens.css | sed 's/^[[:space:]]*//; s/:$//' | LC_ALL=C sort -u)"
 missing_tokens="$(comm -23 <(printf '%s\n' "$used_tokens") <(printf '%s\n' "$defined_tokens"))"

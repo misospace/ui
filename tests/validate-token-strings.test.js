@@ -112,6 +112,138 @@ t("fails when a var() inside a design/*.js string names an undefined token", () 
   assert.match(output, /--ms-js-string-token/);
 });
 
+t("fails when an escaped quote outside a string precedes a real undefined var on the same line", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // A backslash outside a string consumes the next character, so \" opens
+  // no string and the var() after it is a real use, not string content.
+  append(
+    root,
+    "design/primitives.css",
+    '\n.ms-extraction-test {\n  content: \\" var(--ms-no-such-after-escaped-quote-outside);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-escaped-quote-outside/);
+});
+
+t("passes when an escaped backslash outside a string precedes a string naming an undefined token", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // \\ consumes both backslashes, so the quote after them still opens a
+  // string and the var() inside it is string content, not a use.
+  append(
+    root,
+    "design/primitives.css",
+    '\n.ms-extraction-test {\n  content: \\\\ "var(--ms-no-such-after-double-backslash)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("passes when a var() inside a CSS string in a reference <style> block names an undefined token", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // <style> blocks in reference/*.html are scanned string-aware, like
+  // design/*.css, so a var() inside a quoted string is not a use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style type="text/css">\n.ms-extraction-test { content: "var(--ms-no-such-in-style-string)"; }\n</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("fails when a real undefined token appears outside a string in a reference <style> block", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // Tag matching is case-insensitive; a var() outside a string in a
+  // <style> block is a real use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<STYLE>\n.ms-extraction-test { color: var(--ms-no-such-in-style); }\n</STYLE>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-in-style/);
+});
+
+t("passes when an escaped quote inside a reference <style> string precedes a var() in the string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // An escaped quote does not close the string inside <style> either, so
+  // the var() after it is still string content.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style>\n.ms-extraction-test { content: "a \\" var(--ms-no-such-escaped-in-style)"; }\n</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("fails when a var() appears in reference HTML outside a <style> block", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // Non-<style> reference content stays raw (fail-closed), including
+  // <script> contents: only <style> blocks get the string-aware scan.
+  append(
+    root,
+    "reference/index.html",
+    '\n<script>const _ms_test = "var(--ms-no-such-in-script)";</script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-in-script/);
+});
+
+t("passes when a split opening <style> tag contains a CSS string naming an undefined token", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The > is on the next line, so the opening tag spans lines; the awk
+  // pass reads the whole file, enters <style>, and strips the string.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style\n>\n.ms-extraction-test { content: "var(--ms-no-such-split-open-string)"; }\n</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("fails when a split closing </style> tag is followed by a var() in a script", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The > of </style is on the next line; if the close is missed,
+  // in_style stays on and the script var() inside a string would be
+  // CSS-stripped (fail-open). It must stay raw and be named.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style>\n.ms-extraction-test { content: "var(--ms-no-such-before-split-close)"; }\n</style\n>\n<script>const _ms_test = "var(--ms-no-such-after-split-close)";</script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-split-close/);
+});
+
+t("fails when a split opening <style> tag contains a real undefined var outside a string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // Entering <style> across the split tag must not swallow a real use:
+  // the var() outside a string is still detected.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style\n>\n.ms-extraction-test { color: var(--ms-no-such-split-open-real); }\n</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-split-open-real/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy("ms-validate-token-strings-");
   const { status, output } = runValidate(root);
