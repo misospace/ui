@@ -389,8 +389,9 @@ ok "design CSS selectors and custom properties are namespaced"
 #    tag is recognised only in markup context: <!-- --> comments are
 #    skipped whole, other tags are consumed whole (quoted attribute
 #    values included, so a <style> inside an attribute value opens
-#    nothing), and script/textarea/title/xmp/iframe/noembed/noframes
-#    content is raw text, so a <style> inside it opens nothing. An
+#    nothing), and script/textarea/title/xmp/iframe/noembed/noframes/
+#    plaintext/noscript content is raw text, so a <style> inside it
+#    opens nothing. An
 #    unterminated comment or tag leaves the remainder raw, so a var()
 #    after it is not stripped. All other reference content -- scripts,
 #    inline style="..." attributes, non-HTML files -- and design/*.js
@@ -445,7 +446,8 @@ function is_markup_start(s, i,   nxt) {
 }
 function is_rawtext(name) {
   return name == "script" || name == "textarea" || name == "title" || \
-         name == "xmp" || name == "iframe" || name == "noembed" || name == "noframes"
+         name == "xmp" || name == "iframe" || name == "noembed" || name == "noframes" || \
+         name == "plaintext" || name == "noscript"
 }
 BEGIN { whole = "" }
 { whole = whole $0 "\n" }

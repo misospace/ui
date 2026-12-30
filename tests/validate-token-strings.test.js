@@ -274,6 +274,38 @@ t("fails when a <style> inside a quoted attribute precedes a var() in a script s
   assert.match(output, /--ms-no-such-after-attr-style/);
 });
 
+t("fails when a <style> inside plaintext precedes a var() in a script string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // plaintext is HTML raw text: a <style> inside it opens no style block,
+  // so the following script content stays raw and its var() is a real use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<plaintext><style>.ms-x{content:"var(--ms-no-such-in-plaintext)"}</style>\n<script>const css = "color: var(--ms-no-such-after-plaintext)";</script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-in-plaintext/);
+  assert.match(output, /--ms-no-such-after-plaintext/);
+});
+
+t("fails when a <style> inside noscript precedes a var() in a script string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // noscript content is raw text when scripting is enabled, so a <style>
+  // inside it opens no style block and the following script stays raw.
+  append(
+    root,
+    "reference/index.html",
+    '\n<noscript><style>.ms-x{content:"var(--ms-no-such-in-noscript)"}</style></noscript>\n<script>const css = "color: var(--ms-no-such-after-noscript)";</script>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-in-noscript/);
+  assert.match(output, /--ms-no-such-after-noscript/);
+});
+
 t("fails when a <style> literal inside a script string precedes a var() in the script", () => {
   const root = makeRepoCopy("ms-validate-token-strings-");
   // <script> content is raw text: a "<style>" string inside it opens no
