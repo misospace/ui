@@ -384,8 +384,7 @@ ok "design CSS selectors and custom properties are namespaced"
 #    string starts no comment. CSS inside <style>...</style> blocks in
 #    every *.html file under reference/ uses the same awk pass (mode
 #    html, case-insensitive tags with attributes allowed, CSS state
-#    reset at </style>, and a </style> inside a CSS string or comment
-#    closes nothing); the pass reads the whole file before scanning,
+#    reset at </style>); the pass reads the whole file before scanning,
 #    so a <style> or </style> tag may span lines. Outside <style>, a
 #    tag is recognised only in markup context: <!-- --> comments are
 #    skipped whole, other tags are consumed whole (quoted attribute
@@ -499,7 +498,10 @@ END {
       }
       out = out substr(whole, i, 1); i++; continue
     }
-    if (mode == "html" && substr(whole, i, 1) == "<" && !in_string && !in_comment && is_close_style(whole, i)) {
+    # A style element is HTML raw text: the browser closes it at
+    # </style> even inside a CSS string or comment, so this test
+    # runs before the CSS string/comment state below.
+    if (mode == "html" && substr(whole, i, 1) == "<" && is_close_style(whole, i)) {
       tag_end = find_tag_end(whole, i + 7)
       if (tag_end > 0) {
         out = out substr(whole, i, tag_end - i + 1)
@@ -515,6 +517,10 @@ END {
     }
     if (in_string != "") {
       if (c == "\\") {
+        # A backslash escapes the next character in CSS, but HTML
+        # raw-text parsing ignores it: leave a < that opens a
+        # </style> for the close test above.
+        if (i < len && mode == "html" && substr(whole, i + 1, 1) == "<" && is_close_style(whole, i + 1)) { i++; continue }
         if (i < len) i += 2; else i++
         continue
       }
@@ -525,6 +531,9 @@ END {
     if (c == "/" && i < len && substr(whole, i + 1, 1) == "*") { in_comment = 1; i += 2; continue }
     if (c == "\"" || c == "\047") { in_string = c; i++; continue }
     if (c == "\\") {
+      # As in strings: a backslash before a </style> does not hide
+      # the end tag from HTML raw-text parsing.
+      if (i < len && mode == "html" && substr(whole, i + 1, 1) == "<" && is_close_style(whole, i + 1)) { out = out c; i++; continue }
       if (i < len) { out = out c substr(whole, i + 1, 1); i += 2 } else { out = out c; i++ }
       continue
     }

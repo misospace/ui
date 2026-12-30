@@ -289,19 +289,80 @@ t("fails when a <style> literal inside a script string precedes a var() in the s
   assert.match(output, /--ms-no-such-after-script-literal/);
 });
 
-t("passes when a </style> inside a CSS string does not close the style block", () => {
+t("fails when a </style> inside a CSS string closes the style block before a script var()", () => {
   const root = makeRepoCopy("ms-validate-token-strings-");
-  // The </style> sits inside a CSS string, so it closes nothing; the
-  // following var() is still inside the style block and still string
-  // content, not a use.
+  // A style element is HTML raw text: the browser closes it at
+  // </style> even inside a CSS string, so the following script is
+  // raw text and its var() is a real use, not string content.
   append(
     root,
     "reference/index.html",
-    '\n<style>\n.ms-extraction-test { content: "</style>"; content: "var(--ms-no-such-after-close-in-string)"; }\n</style>\n'
+    '\n<style>.ms-x{content:"</style><script>const css = \'var(--ms-no-such-after-string-close)\'</script>";}</style>\n'
   );
   const { status, output } = runValidate(root);
-  assert.equal(status, 0, output);
-  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-string-close/);
+});
+
+t("fails when a </style> inside a CSS comment closes the style block before a script var()", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The same raw-text rule applies inside a /* */ comment: </style>
+  // ends the style element, so the following script stays raw.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style>/* </style> */<script>const css = \'var(--ms-no-such-after-comment-close)\'</script></style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-comment-close/);
+});
+
+t("fails when a backslash before a </style> inside a CSS string closes the style block", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // HTML raw-text parsing ignores the backslash, so \< opens a
+  // </style> end tag even inside a CSS string.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style>.ms-x{content:"\\</style><script>const css = \'var(--ms-no-such-after-backslash-close)\'</script>";}</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-backslash-close/);
+});
+
+t("fails when a backslash before a </style> outside a CSS string closes the style block", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The backslash-outside-a-string rule likewise does not hide a
+  // </style> from HTML raw-text parsing.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style>.ms-x{content:\\</style><script>const css = \'var(--ms-no-such-after-outside-backslash-close)\'</script>}</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-outside-backslash-close/);
+});
+
+t("fails when a var() follows a </style> inside a CSS string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // After the </style> inside the string, the rest of the line is
+  // HTML, not CSS, so the var() is raw text and a real use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style>\n.ms-extraction-test { content: "</style> var(--ms-no-such-after-close-in-string)"; }\n</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-after-close-in-string/);
 });
 
 t("passes a clean repo", () => {
