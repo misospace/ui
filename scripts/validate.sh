@@ -696,7 +696,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
         out = out c
         i++
       } else if (st == 2) {
-        if (c ~ /[[:space:]]/) st = 0
+        if (c ~ /[[:space:]]/) { }
         else if (c == "/") st = 0
         else if (c == "=") st = 3
         else st = 1
@@ -1363,7 +1363,7 @@ BEGIN {
           else if (c2 == ">") { closed = 1; k++; break }
           else st = 6
         } else if (st == 2) {
-          if (c2 ~ /[[:space:]]/) st = 0
+          if (c2 ~ /[[:space:]]/) { }
           else if (c2 == "/") st = 0
           else if (c2 == "=") st = 3
           else if (c2 == ">") { closed = 1; k++; break }
@@ -1452,7 +1452,7 @@ BEGIN {
         else if (c == "'") st = 5
         else st = 6
       } else if (st == 2) {
-        if (c ~ /[[:space:]]/) st = 0
+        if (c ~ /[[:space:]]/) { }
         else if (c == "/") st = 0
         else if (c == "=") st = 3
         else st = 1

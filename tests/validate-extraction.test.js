@@ -1832,6 +1832,66 @@ t("passes when a stray quote in an unquoted attribute value precedes a defined c
   assert.equal(status, 0, output);
 });
 
+t("passes when a quoted value opened after two spaces before = swallows an undefined class", () => {
+  const root = makeRepoCopy();
+  // Whitespace in after-attribute-name stays there, so the "=" after the
+  // two spaces moves to before-value and the quote opens a quoted value
+  // that swallows the span up to the class quote. Resetting to
+  // before-name on the second space makes "=" start a name and the quote
+  // a name character, ending the div at the first ">" and reporting the
+  // span. The trailing quote rebalances the quote pairing of check 9's
+  // separate, naive tag collector, as in the unquoted-value test above.
+  // (misospace/ui#56)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <div foo  ="x> <span class="ms-no-such-class"></span> "'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a quoted value on an end tag opened after two spaces before = swallows an undefined class", () => {
+  const root = makeRepoCopy();
+  // The end-tag walker's after-attribute-name state must likewise stay
+  // there on whitespace: the "=" moves to before-value and the quote
+  // opens a value that swallows the span. Resetting to before-name ends
+  // the end tag at the first ">" and reports the span as markup.
+  // (misospace/ui#56)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    </div foo  ="a> <span class="ms-no-such-class"></span>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a link inside a quoted value opened after two spaces before = is the only tokens load", () => {
+  const root = makeRepoCopy();
+  // The <!-- --> and the link sit inside foo's quoted value, after a ">"
+  // inside that value. The pre-pass and the collector must both keep the
+  // value open past that ">": ending the tag there strips the comment
+  // and walks the link as markup, so dropping the real tokens link
+  // passes on a fake one. The fixed pre-pass keeps the comment inside
+  // the value, so the link never loads. (misospace/ui#56)
+  mutate(root, PAGE, '<link rel="stylesheet" href="../design/tokens.css" />', "");
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <div foo  ="x> <!-- --> <link rel="stylesheet" href="../design/tokens.css"> "></div>'
+  );
+  assert.notEqual(mutated, html, "body tag not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
