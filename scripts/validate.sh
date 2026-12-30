@@ -1318,10 +1318,11 @@ BEGIN {
     # attribute positions are relative to it.
     tagbase = j
     tag = ""
+    eq = 0
     terminated = 0
     while (j <= n) {
       c = substr(html, j, 1)
-      if (c == "\"" || c == "'") {
+      if ((c == "\"" || c == "'") && eq) {
         tag = tag c
         j++
         while (j <= n) {
@@ -1331,6 +1332,8 @@ BEGIN {
         }
         continue
       }
+      if (c == "=") eq = 1
+      else if (c !~ /[[:space:]]/) eq = 0
       if (c == ">") { terminated = 1; j++; break }
       tag = tag c
       j++

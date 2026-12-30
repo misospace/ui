@@ -481,7 +481,27 @@ t("fails when the tokens stylesheet link is disabled", () => {
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
-t("fails when a class is defined only in a stylesheet linked behind media that never applies", () => {
+t("fails when an undefined class follows a quote in an unquoted attribute value", () => {
+  const root = makeRepoCopy();
+  // A quote inside an unquoted attribute value is a literal character:
+  // the tag ends at the next >, and the span after it is real markup.
+  // A tag collector that treats every quote as opening a quoted value
+  // swallows the span and the gate passes silently. (misospace/ui#53
+  // review finding.)
+  const html = readPage(root);
+  const mutated = html.replace(
+    /(<body[^>]*>)/,
+    '$1\n    <div data-x=foo"bar> <span class=\'ms-no-such-class\'></span> "</div>'
+  );
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined ms-\* classes used:/);
+  assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
+});
+
+t("fails when the page uses a class defined only in a stylesheet linked behind media that never applies", () => {
   const root = makeRepoCopy();
   // The media="not all" link does not apply, so extra.css is not loaded: the
   // class it defines has no styles on the page and fails as unloaded, the same
