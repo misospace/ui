@@ -718,15 +718,39 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # string across lines. A backslash outside a string escapes the next
 # character too (CSS Syntax 3 4.3.7): an escaped quote is an identifier
 # character, not a string opener, and an escaped /* does not open a
-# comment. `file` and `base` shape the reports for an
+# comment. In JS mode only, a regex literal is preserved whole: an
+# unescaped / that is not // or /* and where a regex can start opens one.
+# Inside a regex a backslash escapes the next character, [...] is a
+# character class in which /, //, and /* are literal, and the first
+# unescaped / outside a class closes it. A regex cannot span lines:
+# in_re and in_re_class reset at the line boundary, with no verdict. A
+# regex can start when there is no previous significant character, when
+# the previous significant character is an operator/opener
+# `([{,;:=!&|?~^<>+-*/%`, or when the previous identifier word is a
+# keyword that takes an expression (return, typeof, case, delete, void,
+# in, of, instanceof, new, yield, await); prev_sig and prev_word track
+# those across lines. A previous identifier, number, closing )/]/},
+# quote, or backtick means the / is division; } is treated as a value
+# even though a / after a block-closing } can start a regex in real JS
+# (a heuristic that can only miss a regex there, never invent one after
+# a value). A closing regex slash records prev_sig as "}" — a value
+# sentinel, not the "/" itself, so a division after a regex is not
+# re-read as a new regex; a word after "." (word_dot) is a property
+# name, never a keyword. `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, cur_word, eff, can, word_dot) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
   in_s = ""
   esc = 0
   esc_nl = 0
+  in_re = 0
+  in_re_class = 0
+  prev_sig = ""
+  prev_word = ""
+  cur_word = ""
+  word_dot = 0
   # The last real line: split() leaves an empty final element for a
   # trailing newline, which is not a line of its own.
   last = n
@@ -761,7 +785,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # A CR or FF inside a split line is a newline too: unescaped,
           # it ends the string here, as the \n separator below does.
           s = s c
+          prev_sig = in_s
           in_s = ""
+          cur_word = ""
+          prev_word = ""
           esc_nl = 0
           line = substr(line, 2)
         } else if (c == "\\") {
@@ -771,12 +798,48 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           line = substr(line, 2)
         } else if (c == in_s) {
           s = s c
+          prev_sig = c
           in_s = ""
+          cur_word = ""
+          prev_word = ""
           esc_nl = 0
           line = substr(line, 2)
         } else {
           s = s c
           esc_nl = 0
+          line = substr(line, 2)
+        }
+      } else if (in_re) {
+        # Inside a JS regex literal: copy it verbatim, so a // or /* in
+        # it is regex text, not a comment opener. A backslash escapes
+        # the next character whole, including inside a class; a ] exits
+        # a class; the first unescaped / outside a class closes it.
+        if (c == "\\") {
+          s = s c
+          line = substr(line, 2)
+          if (length(line) > 0) {
+            s = s substr(line, 1, 1)
+            line = substr(line, 2)
+          }
+        } else if (in_re_class) {
+          s = s c
+          if (c == "]") in_re_class = 0
+          line = substr(line, 2)
+        } else if (c == "[") {
+          s = s c
+          in_re_class = 1
+          line = substr(line, 2)
+        } else if (c == "/") {
+          s = s c
+          in_re = 0
+          # Value sentinel, not "/": a / after a regex is division.
+          prev_sig = "}"
+          cur_word = ""
+          prev_word = ""
+          word_dot = 0
+          line = substr(line, 2)
+        } else {
+          s = s c
           line = substr(line, 2)
         }
       } else if (c == "\\") {
@@ -804,11 +867,30 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             line = substr(line, 2)
           }
         }
+        cur_word = ""
+        prev_word = ""
+        word_dot = 0
+        # The escape is an identifier character (a value), not an
+        # operator: record it with the same value sentinel as a
+        # closing regex slash.
+        prev_sig = "}"
       } else if (c == "\"" || c == "'" || (mode == "js" && c == "`")) {
         # A quote outside a comment opens a string.
         s = s c
         in_s = c
+        cur_word = ""
+        prev_word = ""
         sstart = i
+        line = substr(line, 2)
+      } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && index(" return typeof case delete void in of instanceof new yield await ", " " eff " ") > 0) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0)))) {
+        # A / where a regex can start, and not // or /* (the guard
+        # falls through to the comment branches), opens a regex literal.
+        s = s c
+        in_re = 1
+        in_re_class = 0
+        cur_word = ""
+        prev_word = ""
+        word_dot = 0
         line = substr(line, 2)
       } else if (mode == "js" && substr(line, 1, 2) == "//") {
         # A // outside a string starts a JS line comment: the rest
@@ -822,6 +904,26 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         in_c = 1
         cstart = i
       } else {
+        # Track the previous significant character/word for the JS
+        # regex-vs-division decision: identifier characters accumulate
+        # into cur_word, whitespace completes a word, and any other
+        # significant character (digit, punctuation) becomes prev_sig.
+        if (c ~ /[A-Za-z_$]/ || c ~ /[^\000-\177]/) {
+          if (cur_word == "") word_dot = (prev_sig == ".")
+          cur_word = cur_word c
+        } else if (c ~ /[[:space:]]/) {
+          if (cur_word != "") {
+            prev_word = cur_word
+            cur_word = ""
+          }
+          # word_dot persists with prev_word: a flushed property
+          # name is still a property name at the next /.
+        } else {
+          cur_word = ""
+          prev_word = ""
+          word_dot = 0
+          prev_sig = c
+        }
         s = s c
         line = substr(line, 2)
       }
@@ -837,10 +939,25 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # unterminated-string verdict below — only a string still open at
     # end of text does.
     if (i < last) {
-      if (in_s != "" && !esc && !esc_nl && !(mode == "js" && in_s == "`")) in_s = ""
+      if (in_s != "" && !esc && !esc_nl && !(mode == "js" && in_s == "`")) {
+        prev_sig = in_s
+        in_s = ""
+        cur_word = ""
+        prev_word = ""
+      }
       esc = 0
       esc_nl = 0
     }
+    if (cur_word != "") {
+      prev_word = cur_word
+      cur_word = ""
+      # word_dot persists with prev_word: a word flushed at the line
+      # end is still a property name for the next line's decision.
+    }
+    # A regex cannot span lines: reset it at every line boundary,
+    # with no verdict, like the string reset above.
+    in_re = 0
+    in_re_class = 0
     out = out s "\n"
   }
   if (in_c)

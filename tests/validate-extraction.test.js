@@ -1071,6 +1071,113 @@ t("passes when a design JS file uses only defined tokens behind JS line comments
   assert.equal(status, 0, output);
 });
 
+t("passes when a design JS file carries an undefined token only inside JS line comments", () => {
+  const root = makeRepoCopy();
+  // The headline #58 case: a var() in an own-line // comment and in a
+  // trailing // comment is comment text, not a use; only the defined
+  // token in real code is scanned, so the gate stays green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    '// var(--ms-no-such-token)\nel.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex character class containing //", () => {
+  const root = makeRepoCopy();
+  // The // inside /[//]/ is regex text, not a line comment: the var()
+  // after the regex is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var re = /[//]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex character class containing /*", () => {
+  const root = makeRepoCopy();
+  // The /* inside /[/*]/ is regex text, not a block comment: the var()
+  // after the regex is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var re = /[/*]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex with an escaped slash", () => {
+  const root = makeRepoCopy();
+  // The \/ inside /a\/b/ is an escaped regex character, not the closing
+  // slash: the var() after the regex is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var re = /a\\/b/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a regex character class containing // precedes only a defined token", () => {
+  const root = makeRepoCopy();
+  // Guard against a false verdict: /[//]/ plus only a defined token in
+  // real code keeps the gate green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var re = /[//]/; el.style.color = "var(--ms-primary)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a division after a regex literal leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // A / after a regex literal is division, not a new regex: the
+  // trailing // comment must still be dropped, not scanned as code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = /re/ / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a keyword-named property is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // obj.in is a property name, not the `in` keyword: the / is
+  // division and the trailing // comment is still dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = obj.in / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a typed inline script carries an undefined token only inside a JS line comment", () => {
+  const root = makeRepoCopy();
+  // Inline scripts go through the same JS stripping as design .js
+  // files: the trailing // comment is dropped, and only the defined
+  // token in real code is scanned.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js"></script>\n' +
+      '    <script type="text/javascript">document.body.style.color = "var(--ms-border)"; // var(--ms-no-such-token)</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails when the page uses a class defined only in a design CSS file it does not load", () => {
   const root = makeRepoCopy();
   // A class defined only in an extra design CSS file the page does not link
