@@ -729,7 +729,9 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # `([{,;:=!&|?~^<>+-*/%`, or when the previous identifier word is a
 # keyword that takes an expression (return, throw, typeof, case, delete,
 # void, in, of, instanceof, new, yield, await, else, do, default);
-# prev_sig and prev_word track those across lines. A previous identifier,
+# prev_sig and prev_word track those across lines, except return,
+# throw, and yield, which forbid a newline before the operand. A
+# previous identifier,
 # number, closing )/]/}, quote, or backtick means the / is division, with
 # two statement-position exceptions: a ) closing a control header
 # (if/while/for/switch/catch/with) and a } closing a block, tracked with
@@ -951,7 +953,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         # regex-vs-division decision: identifier characters accumulate
         # into cur_word, whitespace completes a word, and any other
         # significant character (digit, punctuation) becomes prev_sig.
-        if (c ~ /[A-Za-z_$]/ || c ~ /[^\000-\177]/) {
+        # A digit continues an identifier already under way (foo1,
+        # foo1return): digits may not start one, so a digit with no
+        # cur_word is a number and stays a value via prev_sig.
+        if (c ~ /[A-Za-z_$]/ || c ~ /[^\000-\177]/ || (cur_word != "" && c ~ /[0-9]/)) {
           if (cur_word == "") word_dot = (prev_sig == ".")
           cur_word = cur_word c
           prev_adj = c
@@ -1111,10 +1116,17 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       cur_word = ""
       # word_dot persists with prev_word: a word flushed at the line
       # end is still a property name for the next line's decision.
-      # An expression keyword at line end is ASI-terminated: a { on
-      # the next line is a block, not return's object (return\n{}).
-      if (index(" return typeof case delete void yield await new throw ", " " prev_word " ") > 0) prev_word = ""
     }
+    # return, throw, and yield forbid a line terminator before
+    # their operand: a { on the next line is a block, not the
+    # operand (return\n{}). Check prev_word here, not only in the
+    # flush above: a trailing space flushes the word earlier, and
+    # that path must not let the keyword survive the line end.
+    # The other expression keywords (typeof, delete, void, await,
+    # case, new, ...) take an operand on the next line, so prev_word
+    # must survive the line end for the / or { decision there
+    # (if (x) typeof\n/[//]/ is a regex, not division).
+    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield") prev_word = ""
     # prev_adj does not survive a newline: a + on the next line is
     # a fresh operator, not a postfix (x+\n+ /re/ is not x++ /re/).
     # A dot run does not survive it either: dots on different lines

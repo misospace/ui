@@ -1177,6 +1177,82 @@ t("fails when an undefined token follows a regex after a control-statement closi
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
 
+t("fails when an undefined token follows a regex after typeof split across lines", () => {
+  const root = makeRepoCopy();
+  // typeof takes an operand, so a newline after it is not ASI: the /
+  // on the next line opens a regex, and the // inside /[//]/ is
+  // regex text, not a line comment. Clearing the keyword at the
+  // line end hid the var() after it. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (x) typeof\n/[//]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when an object literal after typeof split across lines is divided", () => {
+  const root = makeRepoCopy();
+  // typeof {} on the next line is an object literal operand, not a
+  // block, so the / after it is division and the // comment is
+  // dropped. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'typeof\n{} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a block split after yield", () => {
+  const root = makeRepoCopy();
+  // yield forbids a line terminator before its operand, so a { on
+  // the next line is a block: the / after its closing } opens a
+  // regex, not division. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function* g() { yield\n{} /[//]/; el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a block split after yield with a trailing space", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes yield before the line end; the
+  // line-end keyword clear must still apply, so a { on the next
+  // line is a block and the / after it opens a regex.
+  // (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function* g() { yield \n{} /[//]/; el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a block split after throw", () => {
+  const root = makeRepoCopy();
+  // throw forbids a line terminator before its operand, so the
+  // scanner treats a { on the next line as a block, not an
+  // operand: the / after its closing } opens a regex. (Review
+  // finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() { throw\n{} /[//]/; el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
 t("fails when an undefined token follows a regex after a block-closing brace", () => {
   const root = makeRepoCopy();
   // A / at statement position after a block-closing } opens a regex:
@@ -1210,6 +1286,19 @@ t("passes when a division after a postfix -- leaves a trailing // comment droppe
   fs.writeFileSync(
     path.join(root, "design/extra.js"),
     'x-- / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a division after an identifier with a digit leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // Digits continue an identifier: foo1return is one identifier,
+  // not the keyword return, so the / is division and the trailing
+  // // comment is dropped. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'foo1return / 2; // var(--ms-no-such-token)\n'
   );
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
