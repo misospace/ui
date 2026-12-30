@@ -497,7 +497,7 @@ t("fails when an undefined class follows a quote in an unquoted attribute value"
   writePage(root, mutated);
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
-  assert.match(output, /FAIL: undefined ms-\* classes used:/);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
   assert.match(output, /ms-no-such-class \(reference\/index\.html:\d+\)/);
 });
 
