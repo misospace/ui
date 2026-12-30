@@ -730,7 +730,9 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # keyword that takes an expression (return, throw, typeof, case, delete,
 # void, in, of, instanceof, new, yield, await, else, do, default);
 # prev_sig and prev_word track those across lines, except return,
-# throw, and yield, which forbid a newline before the operand. A
+# throw, and yield, which forbid a newline before the operand: at
+# a line end a genuine keyword is cleared and prev_sig resets to
+# statement position (""). A
 # previous identifier,
 # number, closing )/]/}, quote, or backtick means the / is division, with
 # two statement-position exceptions: a ) closing a control header
@@ -774,7 +776,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # significant token.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, pstack, bstack, pdepth, bdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, cstack, cstack_pdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, cstack, cstack_pdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -788,6 +790,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   prev_prev_word = ""
   cur_word = ""
   word_dot = 0
+  dot_pending = 0
   pdepth = 0
   bdepth = 0
   prev_adj = ""
@@ -847,6 +850,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           last_paren_control = 0
           prev_close = ""
           case_colon = 0
+          dot_pending = 0
           in_s = ""
           cur_word = ""
           prev_word = ""
@@ -866,6 +870,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           last_paren_control = 0
           prev_close = ""
           case_colon = 0
+          dot_pending = 0
           in_s = ""
           cur_word = ""
           prev_word = ""
@@ -911,6 +916,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_word = ""
           prev_prev_word = ""
           word_dot = 0
+          dot_pending = 0
           line = substr(line, 2)
         } else {
           s = s c
@@ -945,6 +951,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_word = ""
         prev_prev_word = ""
         word_dot = 0
+        dot_pending = 0
         # The escape is an identifier character (a value), not an
         # operator: record it with the same value sentinel as a
         # closing regex slash.
@@ -957,6 +964,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       } else if (c == "\"" || c == "'" || (mode == "js" && c == "`")) {
         # A quote outside a comment opens a string.
         s = s c
+        dot_pending = 0
         prev_adj = c
         prev_control_close = 0
         last_paren_control = 0
@@ -987,6 +995,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_word = ""
         prev_prev_word = ""
         word_dot = 0
+        dot_pending = 0
         line = substr(line, 2)
       } else if (mode == "js" && substr(line, 1, 2) == "//") {
         # A // outside a string starts a JS line comment: the rest
@@ -1008,7 +1017,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         # foo1return): digits may not start one, so a digit with no
         # cur_word is a number and stays a value via prev_sig.
         if (c ~ /[A-Za-z_$]/ || c ~ /[^\000-\177]/ || (cur_word != "" && c ~ /[0-9]/)) {
-          if (cur_word == "") word_dot = (prev_sig == ".")
+          # A dot before the word makes it a property name. Capture
+          # that from dot_pending (set by the dot below), not from
+          # prev_sig, which still reads "." after a property word
+          # itself (obj.return return: the second return is genuine).
+          # dot_pending survives whitespace, so obj . return counts.
+          if (cur_word == "") { word_dot = dot_pending; dot_pending = 0 }
           cur_word = cur_word c
           prev_adj = c
           prev_control_close = 0
@@ -1076,6 +1090,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_word = ""
           prev_prev_word = ""
           word_dot = 0
+          dot_pending = 0
           prev_sig = c
           prev_adj = c
           prev_control_close = 0
@@ -1118,6 +1133,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_word = ""
           prev_prev_word = ""
           word_dot = 0
+          dot_pending = 0
           prev_sig = c
           prev_adj = c
           prev_control_close = 0
@@ -1133,6 +1149,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_word = ""
           prev_prev_word = ""
           word_dot = 0
+          dot_pending = 0
           prev_sig = c
           prev_adj = c
         } else if (mode == "js" && c == "}") {
@@ -1144,6 +1161,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_word = ""
           prev_prev_word = ""
           word_dot = 0
+          dot_pending = 0
           prev_sig = c
           prev_adj = c
         } else {
@@ -1178,9 +1196,16 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           case_prev_adj = prev_adj
           if (c == ".") {
             dot_run = (prev_adj == ".") ? dot_run + 1 : 1
+            # Only a single (or doubled) member-access dot makes the
+            # next word a property: not a spread ... (the next word
+            # is a value), and not a decimal point (1. return: prev_sig
+            # is the digit, unlike foo1. where identifier chars leave
+            # prev_sig at the preceding operator).
+            dot_pending = (dot_run < 3 && prev_sig !~ /[0-9]/) ? 1 : 0
             prev_sig = (dot_run >= 3) ? "..." : "."
             prev_adj = "."
           } else {
+            dot_pending = 0
             dot_run = 0
             prev_sig = ((c == "+" || c == "-") && prev_adj == c) ? "}" : c
             # The sentinel doubles as prev_adj, so a third adjacent
@@ -1224,6 +1249,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_adj = in_s
         prev_control_close = 0
         prev_close = ""
+        dot_pending = 0
         in_s = ""
         cur_word = ""
         prev_word = ""
@@ -1260,11 +1286,27 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # operand (return\n{}). Check prev_word here, not only in the
     # flush above: a trailing space flushes the word earlier, and
     # that path must not let the keyword survive the line end.
+    # Clearing the keyword also resets prev_sig to statement
+    # position (""): the previous significant character (e.g. the
+    # ) of if (x)) must not survive as a value, or a / on the next
+    # line would read as division and hide a regex such as /[//]/.
+    # A word after a dot (word_dot) is a property name, not the
+    # keyword (obj.return): prev_sig stays ".", so a / on the next
+    # line is division continuing the property access.
     # The other expression keywords (typeof, delete, void, await,
     # case, new, ...) take an operand on the next line, so prev_word
     # must survive the line end for the / or { decision there
     # (if (x) typeof\n/[//]/ is a regex, not division).
-    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield") { prev_word = ""; prev_prev_word = "" }
+    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield") {
+      prev_word = ""
+      prev_prev_word = ""
+      if (!word_dot) {
+        prev_sig = ""
+        prev_control_close = 0
+        last_paren_control = 0
+        prev_close = ""
+      }
+    }
     # prev_adj does not survive a newline: a + on the next line is
     # a fresh operator, not a postfix (x+\n+ /re/ is not x++ /re/).
     # A dot run does not survive it either: dots on different lines
