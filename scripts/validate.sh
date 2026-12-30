@@ -743,9 +743,38 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # A closing regex slash records prev_sig as "}" — a
 # value sentinel, not the "/" itself, so a division after a regex is not
 # re-read as a new regex; a word after "." (word_dot) is a property name,
-# never a keyword. `file` and `base` shape the reports for an
+# never a keyword. A `(` after `await` is a control header when the word
+# before `await` is `for` (`for await (` or `for await(`): prev_prev_word,
+# shifted on every word flush, holds that word when `await` itself has
+# been flushed to prev_word. A pending `class` (class_pending, with
+# class_decl for a statement-position declaration, not a property
+# `obj.class`, and class_pdepth for the paren depth at which the
+# `class` word was seen) is recorded wherever a `class` word is flushed
+# or met, and
+# a `{` at the recorded class_pdepth while one is pending is a block for a declaration
+# and an object for a class expression, so a `}` after a heritage call
+# such as `class X extends factory() {}` is a block close, not a value;
+# a `{` inside a heritage call at a different pdepth does not consume
+# the outer pending class. A nested `class` before the outer body opens
+# saves the outer pending class on a small stack
+# (cstack/cstack_pdepth/cdepth), restored when the pending class is
+# consumed. A `case` word, or a `default` word inside a block brace (a
+# switch body, not an object literal or top-level `export default`),
+# sets case_pending and records case_pdepth/case_bdepth at the word;
+# the following `:` sets case_colon, which makes a `class` after it a
+# declaration — a blanket prev_sig ":" rule would misclassify
+# `cond ? A : class {}` and `{ default: class {} }`. Only a `:` or
+# `;` at the recorded pdepth/bdepth converts or clears case_pending:
+# a `:` or `;` at a deeper depth is inside the case expression
+# (`case (cond ? a : b):`, `case {a: 1}:`) and leaves it pending. A
+# ternary `?` at the recorded depth (not `?.` or `??`) increments
+# case_ternary, so a `:` at the recorded depth first answers that
+# `?` and only a `:` with no pending `?` is the case terminator
+# (`case cond ? a : b:`). case_colon is cleared by any intervening
+# significant token.
+# `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, cur_word, eff, can, word_dot, pstack, bstack, pdepth, bdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, top) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, pstack, bstack, pdepth, bdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, cstack, cstack_pdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -756,6 +785,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   in_re_class = 0
   prev_sig = ""
   prev_word = ""
+  prev_prev_word = ""
   cur_word = ""
   word_dot = 0
   pdepth = 0
@@ -768,6 +798,15 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   last_paren_kind = ""
   func_kw = 0
   func_decl = 0
+  class_pending = 0
+  class_decl = 0
+  class_pdepth = 0
+  cdepth = 0
+  case_pending = 0
+  case_colon = 0
+  case_pdepth = 0
+  case_bdepth = 0
+  case_ternary = 0
   # The last real line: split() leaves an empty final element for a
   # trailing newline, which is not a line of its own.
   last = n
@@ -807,9 +846,11 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_control_close = 0
           last_paren_control = 0
           prev_close = ""
+          case_colon = 0
           in_s = ""
           cur_word = ""
           prev_word = ""
+          prev_prev_word = ""
           esc_nl = 0
           line = substr(line, 2)
         } else if (c == "\\") {
@@ -824,9 +865,11 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_control_close = 0
           last_paren_control = 0
           prev_close = ""
+          case_colon = 0
           in_s = ""
           cur_word = ""
           prev_word = ""
+          prev_prev_word = ""
           esc_nl = 0
           line = substr(line, 2)
         } else {
@@ -863,8 +906,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_control_close = 0
           last_paren_control = 0
           prev_close = ""
+          case_colon = 0
           cur_word = ""
           prev_word = ""
+          prev_prev_word = ""
           word_dot = 0
           line = substr(line, 2)
         } else {
@@ -898,6 +943,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         }
         cur_word = ""
         prev_word = ""
+        prev_prev_word = ""
         word_dot = 0
         # The escape is an identifier character (a value), not an
         # operator: record it with the same value sentinel as a
@@ -907,6 +953,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_control_close = 0
         last_paren_control = 0
         prev_close = ""
+        case_colon = 0
       } else if (c == "\"" || c == "'" || (mode == "js" && c == "`")) {
         # A quote outside a comment opens a string.
         s = s c
@@ -914,9 +961,11 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_control_close = 0
         last_paren_control = 0
         prev_close = ""
+        case_colon = 0
         in_s = c
         cur_word = ""
         prev_word = ""
+        prev_prev_word = ""
         sstart = i
         line = substr(line, 2)
       } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && index(" return throw typeof case delete void in of instanceof new yield await else do default ", " " eff " ") > 0) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0 || prev_sig == "..." || (prev_sig == ")" && prev_control_close) || (prev_sig == "}" && prev_close == "block"))))) {
@@ -933,8 +982,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_control_close = 0
         last_paren_control = 0
         prev_close = ""
+        case_colon = 0
         cur_word = ""
         prev_word = ""
+        prev_prev_word = ""
         word_dot = 0
         line = substr(line, 2)
       } else if (mode == "js" && substr(line, 1, 2) == "//") {
@@ -969,6 +1020,19 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               func_kw = 1
               func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
             }
+            if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+            if (cur_word == "class" && !word_dot) {
+              if (class_pending) {
+                cdepth++
+                cstack[cdepth] = class_decl
+                cstack_pdepth[cdepth] = class_pdepth
+              }
+              class_pending = 1
+              class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
+              class_pdepth = pdepth
+            }
+            case_colon = 0
+            prev_prev_word = prev_word
             prev_word = cur_word
             cur_word = ""
           }
@@ -988,16 +1052,29 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             func_kw = 1
             func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
           }
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          if (cur_word == "class" && !word_dot) {
+            if (class_pending) {
+              cdepth++
+              cstack[cdepth] = class_decl
+              cstack_pdepth[cdepth] = class_pdepth
+            }
+            class_pending = 1
+            class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
+            class_pdepth = pdepth
+          }
+          case_colon = 0
           pdepth++
           if (func_kw) {
             pstack[pdepth] = (func_decl ? "funcdecl" : "funcexpr")
             func_kw = 0
             func_decl = 0
           } else {
-            pstack[pdepth] = (eff != "" && !word_dot && index(" if while for switch catch with ", " " eff " ") > 0) ? "control" : "expr"
+            pstack[pdepth] = (eff != "" && !word_dot && (index(" if while for switch catch with ", " " eff " ") > 0 || (eff == "await" && (prev_word == "for" || prev_prev_word == "for")))) ? "control" : "expr"
           }
           cur_word = ""
           prev_word = ""
+          prev_prev_word = ""
           word_dot = 0
           prev_sig = c
           prev_adj = c
@@ -1010,12 +1087,25 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # follows a control header, else/try/do/finally, or a
           # statement position; any other context is an expression.
           eff = (cur_word != "" ? cur_word : prev_word)
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          case_colon = 0
           bdepth++
-          # A { after an expression keyword or any operator is an
-          # object literal; a function/arrow body after a non-control
-          # ) is a value too. A block follows else/try/do/finally, a
-          # control-header ), or a statement position.
-          if (eff != "" && index(" return throw typeof delete void yield await new case in of instanceof default ", " " eff " ") > 0) {
+          # A pending class body at the pdepth recorded for it is a
+          # block for a class declaration and an object for a class
+          # expression, even after a heritage call
+          # (class X extends factory() {}). A { at a different pdepth
+          # (the body of a nested class inside factory(...)) does not
+          # consume the outer pending class.
+          if (class_pending && pdepth == class_pdepth) {
+            bstack[bdepth] = class_decl ? "block" : "object"
+            class_pending = 0
+            if (cdepth > 0) {
+              class_decl = cstack[cdepth]
+              class_pdepth = cstack_pdepth[cdepth]
+              cdepth--
+              class_pending = 1
+            }
+          } else if (eff != "" && index(" return throw typeof delete void yield await new case in of instanceof default ", " " eff " ") > 0) {
             bstack[bdepth] = "object"
           } else if ((eff != "" && index(" else try do finally ", " " eff " ") > 0) || prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}" || (prev_sig == ")" && last_paren_control) || (prev_sig == ")" && last_paren_kind == "funcdecl") || (prev_sig == ":" && !(bdepth > 1 && bstack[bdepth-1] == "object"))) {
             # A : is a label or switch-case block unless the
@@ -1026,26 +1116,33 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           }
           cur_word = ""
           prev_word = ""
+          prev_prev_word = ""
           word_dot = 0
           prev_sig = c
           prev_adj = c
           prev_control_close = 0
           prev_close = ""
         } else if (mode == "js" && c == ")") {
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          case_colon = 0
           last_paren_kind = (pdepth > 0) ? pstack[pdepth--] : ""
           prev_control_close = (last_paren_kind == "control") ? 1 : 0
           last_paren_control = prev_control_close
           prev_close = ""
           cur_word = ""
           prev_word = ""
+          prev_prev_word = ""
           word_dot = 0
           prev_sig = c
           prev_adj = c
         } else if (mode == "js" && c == "}") {
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          case_colon = 0
           prev_close = (bdepth > 0 && (top = bstack[bdepth--]) == "block") ? "block" : "value"
           prev_control_close = 0
           cur_word = ""
           prev_word = ""
+          prev_prev_word = ""
           word_dot = 0
           prev_sig = c
           prev_adj = c
@@ -1054,8 +1151,21 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             func_kw = 1
             func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
           }
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          if (cur_word == "class" && !word_dot) {
+            if (class_pending) {
+              cdepth++
+              cstack[cdepth] = class_decl
+              cstack_pdepth[cdepth] = class_pdepth
+            }
+            class_pending = 1
+            class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
+            class_pdepth = pdepth
+          }
+          case_colon = 0
           cur_word = ""
           prev_word = ""
+          prev_prev_word = ""
           word_dot = 0
           # An adjacent second + or - is postfix ++/--, a value:
           # record the value sentinel so a following / is division,
@@ -1065,6 +1175,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # / opens a regex. A run of one or two stays prev_sig ".",
           # a value marker, so x.y and 1..default are still member
           # access (word_dot still applies).
+          case_prev_adj = prev_adj
           if (c == ".") {
             dot_run = (prev_adj == ".") ? dot_run + 1 : 1
             prev_sig = (dot_run >= 3) ? "..." : "."
@@ -1076,6 +1187,19 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             # + or - is a binary operator again (x+++ /re/ is x++
             # plus a regex), not another postfix.
             prev_adj = prev_sig
+          }
+          if (c == "?") {
+            if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth && case_prev_adj != "?" && substr(line, 2, 1) != "?" && (substr(line, 2, 1) != "." || substr(line, 3, 1) ~ /[0-9]/)) case_ternary++
+          } else if (c == ":") {
+            if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth) {
+              if (case_ternary > 0) case_ternary--
+              else { case_colon = 1; case_pending = 0; case_ternary = 0 }
+            }
+          } else if (c == ";") {
+            if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth) {
+              case_pending = 0
+              case_ternary = 0
+            }
           }
           prev_control_close = 0
           prev_close = ""
@@ -1103,6 +1227,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         in_s = ""
         cur_word = ""
         prev_word = ""
+        prev_prev_word = ""
       }
       esc = 0
       esc_nl = 0
@@ -1112,6 +1237,19 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         func_kw = 1
         func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof default ", " " prev_word " ") > 0)
       }
+      if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+      if (cur_word == "class" && !word_dot) {
+        if (class_pending) {
+          cdepth++
+          cstack[cdepth] = class_decl
+          cstack_pdepth[cdepth] = class_pdepth
+        }
+        class_pending = 1
+        class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
+        class_pdepth = pdepth
+      }
+      case_colon = 0
+      prev_prev_word = prev_word
       prev_word = cur_word
       cur_word = ""
       # word_dot persists with prev_word: a word flushed at the line
@@ -1126,7 +1264,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # case, new, ...) take an operand on the next line, so prev_word
     # must survive the line end for the / or { decision there
     # (if (x) typeof\n/[//]/ is a regex, not division).
-    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield") prev_word = ""
+    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield") { prev_word = ""; prev_prev_word = "" }
     # prev_adj does not survive a newline: a + on the next line is
     # a fresh operator, not a postfix (x+\n+ /re/ is not x++ /re/).
     # A dot run does not survive it either: dots on different lines
