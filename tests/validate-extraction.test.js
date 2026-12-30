@@ -1547,6 +1547,23 @@ t("fails when an undefined token follows an escaped quote in a style element", (
   assert.doesNotMatch(output, /a string is never closed/);
 });
 
+t("fails when a stylesheet link's rel is preceded by a digit", () => {
+  const root = makeRepoCopy();
+  // Attribute names run to whitespace, /, or = in the tokenizer: 1rel is
+  // one attribute named "1rel", not rel. A parser that skips characters
+  // that cannot start its name pattern reads rel and counts the asset
+  // the browser never loads. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link 1rel="stylesheet" href="../design/tokens.css" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
