@@ -667,6 +667,65 @@ t("fails when a <style> after </plaintext> contains a var() in a string", () => 
   assert.match(output, /--ms-no-such-after-plaintext-close/);
 });
 
+t("passes when a dotted <script.widget> element precedes a <style> string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The tag name is "script.widget", not "script": it is not a raw-text
+  // element, so </script.widget> closes it and the following <style>
+  // block is real CSS, with its quoted var() as string content.
+  append(
+    root,
+    "reference/index.html",
+    '\n<script.widget></script.widget><style>.ms-x { content: "var(--ms-no-such-after-dotted-script)"; }</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("passes when an underscored <script_widget> element precedes a <style> string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // Underscores are part of the tag name too, so <script_widget> is
+  // not the raw-text element script and the <style> block is CSS.
+  append(
+    root,
+    "reference/index.html",
+    '\n<script_widget></script_widget><style>.ms-x { content: "var(--ms-no-such-after-underscored-script)"; }</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("fails when a real undefined token outside a string follows a dotted <script.widget>", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The dotted element is not raw text, so the <style> block is
+  // scanned string-aware: a var() outside a string is still a use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<script.widget></script.widget><style>.ms-x { color: var(--ms-no-such-real-after-dotted-script); }</style>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-real-after-dotted-script/);
+});
+
+t("fails when a var() in a quoted string inside a <style.widget> block is raw text", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // "style.widget" is not "style": the block opens no style element,
+  // so its content stays raw and the quoted var() is a real use.
+  append(
+    root,
+    "reference/index.html",
+    '\n<style.widget>.ms-x { content: "var(--ms-no-such-in-dotted-style)"; }</style.widget>\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-in-dotted-style/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy("ms-validate-token-strings-");
   const { status, output } = runValidate(root);

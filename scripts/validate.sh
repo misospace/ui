@@ -391,7 +391,9 @@ ok "design CSS selectors and custom properties are namespaced"
 #    tag is recognised only in markup context: <!-- --> comments are
 #    skipped whole, other tags are consumed whole (quoted attribute
 #    values included, so a <style> inside an attribute value opens
-#    nothing), and script/textarea/title/xmp/iframe/noembed/noframes/
+#    nothing), tag names are read whole (up to whitespace, "/", or
+#    ">", so <script.widget> is not the raw-text element script),
+#    and script/textarea/title/xmp/iframe/noembed/noframes/
 #    plaintext/noscript content is raw text, so a <style> inside it
 #    opens nothing. Script content follows the HTML script-data
 #    states: <!-- enters the escaped state, a <script> open tag there
@@ -447,12 +449,17 @@ function is_close_tag(s, i, name,   nxt) {
   nxt = substr(s, i + length(name) + 2, 1)
   return nxt == "" || nxt ~ /[[:space:]]/ || nxt == ">" || nxt == "/"
 }
-function tag_name(s, i,   j, nm) {
+function tag_name(s, i,   j, nm, c) {
   j = i + 1
   if (substr(s, j, 1) == "/") return ""
   nm = ""
-  while (j <= length(s) && substr(s, j, 1) ~ /[A-Za-z0-9-]/) {
-    nm = nm substr(s, j, 1); j++
+  # A tag name runs until whitespace, "/", or ">" (the HTML tag-name
+  # state), so <script.widget> and <script_widget> keep their full
+  # names and are not mistaken for the raw-text element script.
+  while (j <= length(s)) {
+    c = substr(s, j, 1)
+    if (c ~ /[[:space:]]/ || c == "/" || c == ">") break
+    nm = nm c; j++
   }
   return tolower(nm)
 }
