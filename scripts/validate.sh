@@ -1587,18 +1587,34 @@ has_disabled = 0
   for (ci = 1; ci <= ncss; ci++) {
     f = cssfile[ci]
     cc = blank_css_strings(strip_css_comments(csscontent[ci], cssfile[ci], 1, "css"))
-    while (match(cc, /\.ms-([A-Za-z0-9_-]|[^\000-\177])+/)) {
-      # A match inside a quoted value (content: ".ms-x") or a
-      # parenthesized value is not a selector: only a .ms- name
-      # that starts a selector counts as a definition.
-      pre = (RSTART > 1) ? substr(cc, RSTART - 1, 1) : ""
-      if (pre == "\"" || pre == "'" || pre == "(") { cc = substr(cc, RSTART + RLENGTH); continue }
-      nm = substr(cc, RSTART + 1, RLENGTH - 1)
-      classdef[nm] = 1
-      classowner[nm SUBSEP f] = 1
-      if (f in loadedcss) classdef_loaded[nm] = 1
-      cc = substr(cc, RSTART + RLENGTH)
+    # Only a .ms- name in selector position counts: top level, or
+    # inside an at-rule block (@media, @supports, ...). A name inside
+    # a rule block is a declaration value, not a selector, so it
+    # must not satisfy class closure. Strings are blanked and
+    # comments stripped, so braces here are structural.
+    depth = 0
+    lastbrace = 0
+    for (ci2 = 1; ci2 <= length(cc); ci2++) {
+      ch = substr(cc, ci2, 1)
+      if (ch == "{") {
+        prelude = substr(cc, lastbrace + 1, ci2 - lastbrace - 1)
+        sub(/^[[:space:]]*/, "", prelude)
+        depth++
+        blk[depth] = (substr(prelude, 1, 1) == "@") ? "at" : "rule"
+        lastbrace = ci2
+      } else if (ch == "}") {
+        if (depth > 0) depth--
+        lastbrace = ci2
+      } else if (ch == "." && (depth == 0 || blk[depth] == "at") && substr(cc, ci2 + 1, 3) == "ms-") {
+        nm = "ms-"
+        k = ci2 + 4
+        while (k <= length(cc) && (substr(cc, k, 1) ~ /[A-Za-z0-9_-]/ || substr(cc, k, 1) ~ /[^\000-\177]/)) { nm = nm substr(cc, k, 1); k++ }
+        classdef[nm] = 1
+        classowner[nm SUBSEP f] = 1
+        if (f in loadedcss) classdef_loaded[nm] = 1
+      }
     }
+  }
   }
 
   # Verdicts. The missing families are sorted by name so the failure message

@@ -1683,6 +1683,26 @@ t("fails when a class appears only mid-string in a CSS declaration value", () =>
   assert.match(output, /ms-midstring \(reference\/index\.html:\d+\)/);
 });
 
+t("fails when a class appears only as a custom-property value", () => {
+  const root = makeRepoCopy();
+  // A .ms-* name inside a rule block is a declaration value, not a
+  // selector. (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    "design/primitives.css",
+    ".ms-btn {",
+    ".ms-btn { --ms-example: .ms-value-only; }\n.ms-btn {"
+  );
+  const html = readPage(root);
+  const mutated = html.replace(/(<body[^>]*>)/, '$1\n    <span class="ms-value-only"></span>');
+  assert.notEqual(mutated, html, "body anchor not found");
+  writePage(root, mutated);
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: ms-\* classes used in reference\/index\.html but not defined in design\//);
+  assert.match(output, /ms-value-only \(reference\/index\.html:\d+\)/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
