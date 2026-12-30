@@ -1378,6 +1378,7 @@ BEGIN {
     has_type = 0
     has_nomodule = 0
 has_disabled = 0
+    has_integrity = 0
     has_base_href = 0
     for (k = 1; k <= count; k++) {
       an = tolower(ATTR_NAME[k])
@@ -1420,6 +1421,8 @@ has_disabled = 0
         if (!has_media) { tag_media = ATTR_VAL[k]; has_media = 1 }
       } else if (lname == "link" && an == "disabled") {
         has_disabled = 1
+      } else if (an == "integrity") {
+        has_integrity = 1
       } else if (lname == "script" && an == "src") {
         if (!has_src) { tag_src = ATTR_VAL[k]; has_src = 1 }
       } else if (lname == "script" && an == "type") {
@@ -1447,14 +1450,14 @@ has_disabled = 0
     # path; the set is built after the walk, and an href that maps to no
     # discovered file simply adds no definitions.
     if (tpl_depth == 0) {
-      if (lname == "link" && !has_disabled && has_href && rel_is_stylesheet(tag_rel) &&
+      if (lname == "link" && !has_disabled && !has_integrity && has_href && rel_is_stylesheet(tag_rel) &&
           link_media_applies(has_media, tag_media)) {
         if (tag_href == "../design/tokens.css") asset["tokens"] = 1
         if (tag_href == "../design/primitives.css") asset["primitives"] = 1
         if (substr(tag_href, 1, 10) == "../design/")
           loadedcss["design/" substr(tag_href, 11)] = 1
       }
-      if (lname == "script" && has_src && tag_src == "../design/theme.js" &&
+      if (lname == "script" && has_src && !has_integrity && tag_src == "../design/theme.js" &&
           script_executes(has_type, tag_type, has_nomodule)) asset["theme"] = 1
     }
     # A <base href> element sets the document base URL the browser parses

@@ -1645,6 +1645,23 @@ t("fails when a token is defined only inside a CSS comment in tokens.css", () =>
   assert.match(output, /--ms-comment-only \(design\/primitives\.css:\d+\)/);
 });
 
+t("fails when a required asset carries an integrity attribute", () => {
+  const root = makeRepoCopy();
+  // The gate cannot verify an SRI hash, so an asset carrying integrity
+  // metadata fails closed: a wrong hash would make the browser reject
+  // the asset, and the scan cannot tell a right one from a wrong one.
+  // (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link rel="stylesheet" href="../design/tokens.css" integrity="sha384-deadbeef" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);
