@@ -1564,6 +1564,22 @@ t("fails when a stylesheet link's rel is preceded by a digit", () => {
   assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
 });
 
+t("fails when a stylesheet link's rel is preceded by an equals sign", () => {
+  const root = makeRepoCopy();
+  // An = in before-attribute-name state starts an attribute named "=rel",
+  // not rel: the link has no rel and does not apply the stylesheet.
+  // (misospace/ui#53 review finding.)
+  mutate(
+    root,
+    PAGE,
+    '<link rel="stylesheet" href="../design/tokens.css" />',
+    '<link =rel="stylesheet" href="../design/tokens.css" />'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: reference page does not load design\/tokens\.css/);
+});
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy();
   const { status, output } = runValidate(root);

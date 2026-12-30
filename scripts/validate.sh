@@ -861,8 +861,9 @@ function parse_attrs(tag,   i, L, c, name, val, q, start, vpos, count) {
   L = length(tag)
   while (i <= L) {
     c = substr(tag, i, 1)
-    if (c ~ /[[:space:]]/ || c == "/" || c == "=") { i++; continue }
-    name = ""
+    if (c ~ /[[:space:]]/ || c == "/") { i++; continue }
+    name = c
+    i++
     while (i <= L && substr(tag, i, 1) !~ /[[:space:]]/ && substr(tag, i, 1) != "/" && substr(tag, i, 1) != "=") {
       name = name substr(tag, i, 1)
       i++
