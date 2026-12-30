@@ -375,8 +375,10 @@ ok "design CSS selectors and custom properties are namespaced"
 #    content: "var(--ms-x)" does not name a token. The awk pass drops
 #    /* */ comments and quoted strings (a backslash escapes the next
 #    character, so an escaped quote does not end a string; an unescaped
-#    newline ends a string as a bad-string, while a backslash-newline
-#    line continuation keeps it open; outside strings and comments a
+#    CSS newline (LF, CR, or FF, with CRLF counting as one) ends a
+#    string as a bad-string, while a backslash-newline line
+#    continuation, including backslash-CRLF, keeps it open; outside
+#    strings and comments a
 #    backslash likewise consumes the next character, so \" opens no
 #    string and \\ still lets a following quote open one) and emits
 #    every other character. Comments and strings are tracked together,
@@ -523,10 +525,19 @@ END {
         # raw-text parsing ignores it: leave a < that opens a
         # </style> for the close test above.
         if (i < len && mode == "html" && substr(whole, i + 1, 1) == "<" && is_close_style(whole, i + 1)) { i++; continue }
-        if (i < len) i += 2; else i++
+        if (i < len) {
+          # A backslash-CRLF continuation consumes the whole newline;
+          # consuming only the CR would leave the LF to end the string.
+          if (substr(whole, i + 1, 1) == "\r" && i + 1 < len && substr(whole, i + 2, 1) == "\n") i += 3
+          else i += 2
+        } else i++
         continue
       }
-      if (c == "\n") { in_string = ""; i++; continue }
+      if (c == "\n" || c == "\r" || c == "\f") {
+        # CSS newlines are LF, CR, and FF; CRLF is a single newline.
+        if (c == "\r" && i < len && substr(whole, i + 1, 1) == "\n") i += 2; else i++
+        in_string = ""; continue
+      }
       if (c == in_string) { in_string = ""; i++; continue }
       i++; continue
     }

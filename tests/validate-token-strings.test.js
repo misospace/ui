@@ -82,6 +82,97 @@ t("fails when a var() follows an unescaped newline inside a string", () => {
   assert.match(output, /--ms-real-after-newline/);
 });
 
+t("fails when a var() follows an unescaped form feed inside a string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // A form feed is a CSS newline, so it ends the string (bad-string)
+  // just like LF; the var() after it is a real use, not string content.
+  append(
+    root,
+    "design/primitives.css",
+    '\n.ms-extraction-test {\n  content: "var(--ms-string-content)\f    var(--ms-real-after-form-feed)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-real-after-form-feed/);
+});
+
+t("fails when a var() follows an unescaped carriage return inside a string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // A carriage return is a CSS newline, so it ends the string
+  // (bad-string) just like LF; the var() after it is a real use.
+  append(
+    root,
+    "design/primitives.css",
+    '\n.ms-extraction-test {\n  content: "var(--ms-string-content)\r    var(--ms-real-after-carriage-return)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-real-after-carriage-return/);
+});
+
+t("passes when a backslash-CRLF continuation keeps a var() inside the string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // A backslash-newline continuation keeps the string open, and
+  // backslash-CRLF is a single continuation: the var() after it is
+  // still string content, not a use.
+  append(
+    root,
+    "design/primitives.css",
+    '\n.ms-extraction-test {\n  content: "a\\\r\nvar(--ms-still-in-string-after-escaped-crlf)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("fails when a real var() follows a string closed after a backslash-CRLF continuation", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // The continuation keeps the string open through the CRLF, but the
+  // closing quote still closes it: the var() after that quote is a
+  // real use, not string content.
+  append(
+    root,
+    "design/primitives.css",
+    '\n.ms-extraction-test {\n  content: "a\\\r\nvar(--ms-still-in-string-after-escaped-crlf)";\n  color: var(--ms-real-after-escaped-crlf-string);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-real-after-escaped-crlf-string/);
+  assert.doesNotMatch(output, /--ms-still-in-string-after-escaped-crlf/);
+});
+
+t("fails when a var() follows an unescaped CRLF inside a string", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // CRLF is a single CSS newline, so it ends the string (bad-string)
+  // just like LF alone; the var() after it is a real use.
+  append(
+    root,
+    "design/primitives.css",
+    '\n.ms-extraction-test {\n  content: "var(--ms-string-content)\r\n    var(--ms-real-after-crlf)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-real-after-crlf/);
+});
+
+t("passes when backslash-CR and backslash-FF continuations keep var()s inside strings", () => {
+  const root = makeRepoCopy("ms-validate-token-strings-");
+  // A backslash before a CR or FF is likewise a line continuation
+  // that keeps the string open.
+  append(
+    root,
+    "design/primitives.css",
+    '\n.ms-extraction-test {\n  content: "a\\\rvar(--ms-still-in-string-after-escaped-cr)";\n  content: "a\\\fvar(--ms-still-in-string-after-escaped-ff)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
 t("fails when a quote inside a comment does not swallow a real var()", () => {
   const root = makeRepoCopy("ms-validate-token-strings-");
   // A quote inside a /* */ comment opens no string; the real var() on the
