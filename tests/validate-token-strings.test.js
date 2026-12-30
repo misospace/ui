@@ -488,6 +488,56 @@ t("fails when a var() follows a </style> inside a CSS string", () => {
   assert.match(output, /--ms-no-such-after-close-in-string/);
 });
 
+// A per-file scan that cannot read its file must fail the check, not
+// pass as a file with no token uses. Skipped under root, where a 0o000
+// file is still readable. (design/*.css is covered earlier by check 5,
+// which also fails closed on an unreadable file.)
+const SKIP_UNREADABLE = {
+  skip: typeof process.geteuid === "function" && process.geteuid() === 0,
+};
+
+t(
+  "fails when a reference HTML file cannot be read",
+  SKIP_UNREADABLE,
+  () => {
+    const root = makeRepoCopy("ms-validate-token-strings-");
+    const file = path.join(root, "reference", "extra.html");
+    fs.writeFileSync(file, '\n<style>.ms-x{color:var(--ms-unreadable-html)}</style>\n');
+    fs.chmodSync(file, 0o000);
+    const { status, output } = runValidate(root);
+    assert.equal(status, 1, output);
+    assert.match(output, /FAIL: cannot scan reference\/extra\.html for --ms-\* token uses/);
+  }
+);
+
+t(
+  "fails when a reference non-HTML file cannot be read",
+  SKIP_UNREADABLE,
+  () => {
+    const root = makeRepoCopy("ms-validate-token-strings-");
+    const file = path.join(root, "reference", "extra.txt");
+    fs.writeFileSync(file, "\ncolor: var(--ms-unreadable-reference-text);\n");
+    fs.chmodSync(file, 0o000);
+    const { status, output } = runValidate(root);
+    assert.equal(status, 1, output);
+    assert.match(output, /FAIL: cannot scan reference\/extra\.txt for --ms-\* token uses/);
+  }
+);
+
+t(
+  "fails when a design non-CSS file cannot be read",
+  SKIP_UNREADABLE,
+  () => {
+    const root = makeRepoCopy("ms-validate-token-strings-");
+    const file = path.join(root, "design", "extra.js");
+    fs.writeFileSync(file, '\nconst _ms_test = "var(--ms-unreadable-design-js)";\n');
+    fs.chmodSync(file, 0o000);
+    const { status, output } = runValidate(root);
+    assert.equal(status, 1, output);
+    assert.match(output, /FAIL: cannot scan design\/extra\.js for --ms-\* token uses/);
+  }
+);
+
 t("passes a clean repo", () => {
   const root = makeRepoCopy("ms-validate-token-strings-");
   const { status, output } = runValidate(root);

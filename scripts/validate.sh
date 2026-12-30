@@ -398,7 +398,10 @@ ok "design CSS selectors and custom properties are namespaced"
 #    after it is not stripped. All other reference content -- scripts,
 #    inline style="..." attributes, non-HTML files -- and design/*.js
 #    stay raw, since JS strings can carry CSS the browser applies.
-#    Discovery mirrors check 5.
+#    Discovery mirrors check 5. A per-file scan that cannot read its
+#    file fails the check: grep exit 1 (no match) is the only allowed
+#    non-zero status, so an awk/grep/sed/sort read or scanner failure
+#    is never treated as a file with no token uses.
 css_strip_awk=$(cat <<'AWK'
 function find_tag_end(s, start,   tag_end_j, tag_end_c, tag_end_q) {
   tag_end_j = start
@@ -574,24 +577,68 @@ fi
 if ! reference_other_files="$(find reference -type f ! -iname '*.html' | LC_ALL=C sort)"; then
   fail "cannot list the non-HTML files under reference/"
 fi
-css_used="$(while IFS= read -r css_file; do
+# Per-file scans append to temp files (not command substitutions) so
+# fail() runs in this shell and PIPESTATUS can be checked immediately
+# after each pipeline. grep exit 1 (no match) is allowed; every other
+# non-zero status fails the check instead of passing as "no uses".
+token_scan_dir="$(mktemp -d)" || fail "cannot create a temporary directory for the token scan"
+trap 'rm -rf "$token_scan_dir"' EXIT
+: > "$token_scan_dir/css_used"
+: > "$token_scan_dir/other_used"
+while IFS= read -r css_file; do
   [ -n "$css_file" ] || continue
-  awk -v mode=css "$css_strip_awk" "$css_file" | grep -oE 'var\(--ms-[A-Za-z0-9_-]+' | sed 's/^var(//' || true
-done <<< "$design_css_files" | LC_ALL=C sort -u || true)"
-other_used="$( { while IFS= read -r other_file; do
+  set +e
+  awk -v mode=css "$css_strip_awk" "$css_file" | grep -oE 'var\(--ms-[A-Za-z0-9_-]+' | sed 's/^var(//' >> "$token_scan_dir/css_used"
+  scan_statuses=("${PIPESTATUS[@]}")
+  set -e
+  if [ "${scan_statuses[0]}" -ne 0 ] || [ "${scan_statuses[2]}" -ne 0 ] || { [ "${scan_statuses[1]}" -ne 0 ] && [ "${scan_statuses[1]}" -ne 1 ]; }; then
+    fail "cannot scan $css_file for --ms-* token uses (awk: ${scan_statuses[0]}, grep: ${scan_statuses[1]}, sed: ${scan_statuses[2]})"
+  fi
+done <<< "$design_css_files"
+while IFS= read -r other_file; do
   [ -n "$other_file" ] || continue
-  grep -hoE 'var\(--ms-[A-Za-z0-9_-]+' "$other_file" || true
+  set +e
+  grep -hoE 'var\(--ms-[A-Za-z0-9_-]+' "$other_file" >> "$token_scan_dir/other_used"
+  grep_status=$?
+  set -e
+  if [ "$grep_status" -ne 0 ] && [ "$grep_status" -ne 1 ]; then
+    fail "cannot scan $other_file for --ms-* token uses (grep: $grep_status)"
+  fi
 done <<< "$design_other_files"
 while IFS= read -r html_file; do
   [ -n "$html_file" ] || continue
-  awk -v mode=html "$css_strip_awk" "$html_file" | grep -oE 'var\(--ms-[A-Za-z0-9_-]+' || true
+  set +e
+  awk -v mode=html "$css_strip_awk" "$html_file" | grep -oE 'var\(--ms-[A-Za-z0-9_-]+' | sed 's/^var(//' >> "$token_scan_dir/other_used"
+  scan_statuses=("${PIPESTATUS[@]}")
+  set -e
+  if [ "${scan_statuses[0]}" -ne 0 ] || [ "${scan_statuses[2]}" -ne 0 ] || { [ "${scan_statuses[1]}" -ne 0 ] && [ "${scan_statuses[1]}" -ne 1 ]; }; then
+    fail "cannot scan $html_file for --ms-* token uses (awk: ${scan_statuses[0]}, grep: ${scan_statuses[1]}, sed: ${scan_statuses[2]})"
+  fi
 done <<< "$reference_html_files"
 while IFS= read -r ref_file; do
   [ -n "$ref_file" ] || continue
-  grep -hoE 'var\(--ms-[A-Za-z0-9_-]+' "$ref_file" || true
+  set +e
+  grep -hoE 'var\(--ms-[A-Za-z0-9_-]+' "$ref_file" >> "$token_scan_dir/other_used"
+  grep_status=$?
+  set -e
+  if [ "$grep_status" -ne 0 ] && [ "$grep_status" -ne 1 ]; then
+    fail "cannot scan $ref_file for --ms-* token uses (grep: $grep_status)"
+  fi
 done <<< "$reference_other_files"
-} | sed 's/^var(//' | LC_ALL=C sort -u || true)"
-used_tokens="$( { printf '%s\n' "$css_used" "$other_used"; } | grep -v '^$' | LC_ALL=C sort -u || true )"
+if ! css_used="$(LC_ALL=C sort -u "$token_scan_dir/css_used")"; then
+  fail "cannot sort the scanned design CSS token uses"
+fi
+if ! other_used="$(LC_ALL=C sort -u "$token_scan_dir/other_used")"; then
+  fail "cannot sort the scanned non-CSS token uses"
+fi
+rm -rf "$token_scan_dir"
+trap - EXIT
+# awk 'NF' drops the empty lines printf emits for an empty scan, so
+# every stage of this pipeline must exit 0; pipefail makes any stage's
+# failure fail the assignment instead of passing as an empty result.
+if ! used_tokens="$(printf '%s\n' "$css_used" "$other_used" | sed 's/^var(//' | awk 'NF' | LC_ALL=C sort -u)"; then
+  fail "cannot merge the scanned --ms-* token uses"
+fi
 defined_tokens="$(grep -hoE '^[[:space:]]*--ms-[A-Za-z0-9_-]+:' design/tokens.css | sed 's/^[[:space:]]*//; s/:$//' | LC_ALL=C sort -u)"
 missing_tokens="$(comm -23 <(printf '%s\n' "$used_tokens") <(printf '%s\n' "$defined_tokens"))"
 [ -z "$missing_tokens" ] || fail "undefined tokens used:
