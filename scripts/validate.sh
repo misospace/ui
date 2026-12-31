@@ -718,11 +718,14 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # string across lines. A backslash outside a string escapes the next
 # character too (CSS Syntax 3 4.3.7): an escaped quote is an identifier
 # character, not a string opener, and an escaped /* does not open a
-# comment. In JS mode only, a regex literal is preserved whole: an
-# unescaped / that is not // or /* and where a regex can start opens one.
-# Inside a regex a backslash escapes the next character, [...] is a
-# character class in which /, //, and /* are literal, and the first
-# unescaped / outside a class closes it. A regex cannot span lines:
+# comment. In JS mode only, a regex literal is kept whole for comment
+# stripping: an unescaped / that is not // or /* and where a regex can
+# start opens one. Inside a regex a backslash escapes the next
+# character, [...] is a character class in which /, //, and /* are
+# literal, and the first unescaped / outside a class closes it. The
+# interior is blanked with spaces (same length, delimiters kept) so
+# scan_css does not read pattern text such as var(--ms-x) inside a
+# regex as a CSS use. A regex cannot span lines:
 # in_re and in_re_class reset at the line boundary, with no verdict. A
 # regex can start when there is no previous significant character, when
 # the previous significant character is an operator/opener
@@ -788,7 +791,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # entry "funcdecl", whose closing ) and body { are statement position.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -811,6 +814,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   prev_control_close = 0
   prev_close = ""
   last_paren_control = 0
+  stmt_close = 0
   last_paren_kind = ""
   func_kw = 0
   func_decl = 0
@@ -897,23 +901,26 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           line = substr(line, 2)
         }
       } else if (in_re) {
-        # Inside a JS regex literal: copy it verbatim, so a // or /* in
-        # it is regex text, not a comment opener. A backslash escapes
-        # the next character whole, including inside a class; a ] exits
-        # a class; the first unescaped / outside a class closes it.
+        # Inside a JS regex literal: blank the interior with spaces
+        # (same length, delimiters kept), so a // or /* in it is
+        # regex text, not a comment opener, and pattern text such as
+        # var(--ms-x) is not read by scan_css as a CSS use. A backslash
+        # escapes the next character whole, including inside a class;
+        # a ] exits a class; the first unescaped / outside a class
+        # closes it.
         if (c == "\\") {
-          s = s c
+          s = s " "
           line = substr(line, 2)
           if (length(line) > 0) {
-            s = s substr(line, 1, 1)
+            s = s " "
             line = substr(line, 2)
           }
         } else if (in_re_class) {
-          s = s c
+          s = s " "
           if (c == "]") in_re_class = 0
           line = substr(line, 2)
         } else if (c == "[") {
-          s = s c
+          s = s " "
           in_re_class = 1
           line = substr(line, 2)
         } else if (c == "/") {
@@ -933,7 +940,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           dot_pending = 0
           line = substr(line, 2)
         } else {
-          s = s c
+          s = s " "
           line = substr(line, 2)
         }
       } else if (c == "\\") {
@@ -973,6 +980,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_adj = "}"
         prev_control_close = 0
         last_paren_control = 0
+        stmt_close = 0
         prev_close = ""
         case_colon = 0
       } else if (c == "\"" || c == "'" || (mode == "js" && c == "`")) {
@@ -982,6 +990,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_adj = c
         prev_control_close = 0
         last_paren_control = 0
+        stmt_close = 0
         prev_close = ""
         case_colon = 0
         in_s = c
@@ -1003,6 +1012,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_adj = c
         prev_control_close = 0
         last_paren_control = 0
+        stmt_close = 0
         prev_close = ""
         case_colon = 0
         cur_word = ""
@@ -1046,7 +1056,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if (cur_word != "") {
             if (cur_word == "function") {
               func_kw = 1
-              func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+              func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
             }
             if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
             if (cur_word == "class" && !word_dot) {
@@ -1057,7 +1067,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
                 cstack_brdepth[cdepth] = class_brdepth
               }
               class_pending = 1
-              class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
+              class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
               class_pdepth = pdepth
               class_brdepth = brdepth
             }
@@ -1080,7 +1090,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           eff = (cur_word != "" ? cur_word : prev_word)
           if (eff == "function") {
             func_kw = 1
-            func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
           }
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           if (cur_word == "class" && !word_dot) {
@@ -1091,7 +1101,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               cstack_brdepth[cdepth] = class_brdepth
             }
             class_pending = 1
-            class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
             class_pdepth = pdepth
             class_brdepth = brdepth
           }
@@ -1113,6 +1123,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_adj = c
           prev_control_close = 0
           last_paren_control = 0
+          stmt_close = 0
           prev_close = ""
         } else if (mode == "js" && c == "{") {
           # Remember whether this brace is a block or an object
@@ -1158,12 +1169,17 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_sig = c
           prev_adj = c
           prev_control_close = 0
+          stmt_close = 0
           prev_close = ""
         } else if (mode == "js" && c == ")") {
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           case_colon = 0
           last_paren_kind = (pdepth > 0) ? pstack[pdepth--] : ""
           prev_control_close = (last_paren_kind == "control") ? 1 : 0
+          # Kept across following words (function/class/name) so a
+          # declaration after a control header is recognised; cleared
+          # by the next significant token (below).
+          stmt_close = prev_control_close
           last_paren_control = prev_control_close
           prev_close = ""
           cur_word = ""
@@ -1185,6 +1201,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           dot_pending = 0
           prev_sig = c
           prev_adj = c
+          stmt_close = 0
         } else {
           # Bracket depth: [ and ] never move pdepth, but a { inside a
           # computed member expression (class X extends bases[{}] {}) sits
@@ -1195,7 +1212,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           else if (c == "]") brdepth--
           if (cur_word == "function") {
             func_kw = 1
-            func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
           }
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           if (cur_word == "class" && !word_dot) {
@@ -1206,7 +1223,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               cstack_brdepth[cdepth] = class_brdepth
             }
             class_pending = 1
-            class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
             class_pdepth = pdepth
             class_brdepth = brdepth
           }
@@ -1257,6 +1274,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             }
           }
           prev_control_close = 0
+          stmt_close = 0
           prev_close = ""
         }
         s = s c
@@ -1291,7 +1309,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     if (cur_word != "") {
       if (cur_word == "function") {
         func_kw = 1
-        func_decl = (prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+        func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
       }
       if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
       if (cur_word == "class" && !word_dot) {
@@ -1302,7 +1320,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           cstack_brdepth[cdepth] = class_brdepth
         }
         class_pending = 1
-        class_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || prev_word == "export" || prev_word == "default" || case_colon) ? 1 : 0
+        class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
         class_pdepth = pdepth
         class_brdepth = brdepth
       }
@@ -1564,7 +1582,9 @@ function script_executes(has_type, type, has_nomodule,   v) {
 # newline itself continues the string. A string still open at the end of the
 # text runs to the end and emits no verdict, as strip_css_comments already
 # reports it as TOKEN_UNREC before this scan runs. In JS text ("js" mode: a design .js file or an inline script) strings
-# are not skipped, as their content can carry CSS the browser applies. The
+# are not skipped, as their content can carry CSS the browser applies;
+# regex interiors are already blanked by strip_css_comments, so pattern
+# text is not scanned here. The
 # function name is read the way a browser reads it: an identifier decoded
 # from CSS escapes, matched
 # ASCII case-insensitively against "var" (a browser calls var() for VAR( and

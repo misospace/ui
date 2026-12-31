@@ -2774,3 +2774,63 @@ t("passes when a division after a class expression with a computed heritage expr
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
 });
+
+t("fails when an undefined token follows a regex after a function declaration used as an if body", () => {
+  const root = makeRepoCopy();
+  // A function declaration as the body of an if is in statement
+  // position after the control header's ), so its closing } is
+  // statement position and the / after it opens a regex, not
+  // division. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a generator declaration used as an if body", () => {
+  const root = makeRepoCopy();
+  // Same statement position through the generator `*` site: a
+  // generator declaration as an if body is a declaration, so the
+  // / after its closing } opens a regex. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) function* f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration used as an if body", () => {
+  const root = makeRepoCopy();
+  // A class declaration as the body of an if is in statement
+  // position after the control header's ), so its closing } is
+  // statement position and the / after it opens a regex. (Review
+  // finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) class C {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a var() inside a regex literal is pattern text, not a token use", () => {
+  const root = makeRepoCopy();
+  // Regex interiors are blanked for the token scan: a var(--ms-...)
+  // inside a regex pattern is not a CSS use, wherever the regex
+  // appears. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    '/[//]var(--ms-no-such-token)/; var r = /var(--ms-no-such-token)/;\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
