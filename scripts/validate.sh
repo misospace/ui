@@ -514,6 +514,24 @@ fi
 if [ -z "$design_files" ]; then
   fail "no files found under design/"
 fi
+# Reject any entry the scan would block on or read as empty before it opens
+# one: opening a FIFO (or a device/socket) for read blocks until a writer
+# appears, so the awk getline scan below would hang instead of failing, and
+# a device such as /dev/null would read as empty without a verdict. -f
+# follows symlinks, so a symlink to a regular file passes; a dangling
+# symlink or one to a directory also passes and still reaches the scan's
+# DESIGN_UNREC verdict (its read fails). A symlink to anything else —
+# a FIFO, device, or socket — is rejected like the target itself.
+while IFS= read -r entry; do
+  if [ -n "$entry" ] && [ ! -f "$entry" ]; then
+    if [ -L "$entry" ] && { [ ! -e "$entry" ] || [ -d "$entry" ]; }; then
+      continue
+    fi
+    fail "design/ entry is neither a regular file nor a readable symlink: $entry"
+  fi
+done <<EOF
+$design_files
+EOF
 if ! scan="$(MS_UI_DESIGN_FILES="$design_files" awk -v tokens=design/tokens.css -v page=reference/index.html -f - <<'AWK'
 function line_of(text, pos,   c, k) {
   k = 1
@@ -778,15 +796,134 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
 # string across lines. A backslash outside a string escapes the next
 # character too (CSS Syntax 3 4.3.7): an escaped quote is an identifier
 # character, not a string opener, and an escaped /* does not open a
-# comment. `file` and `base` shape the reports for an
+# comment. In JS mode only, a regex literal is kept whole for comment
+# stripping: an unescaped / that is not // or /* and where a regex can
+# start opens one. Inside a regex a backslash escapes the next
+# character, [...] is a character class in which /, //, and /* are
+# literal, and the first unescaped / outside a class closes it. The
+# interior is blanked with spaces (same length, delimiters kept) so
+# scan_css does not read pattern text such as var(--ms-x) inside a
+# regex as a CSS use. A regex cannot span lines:
+# in_re and in_re_class reset at the line boundary, with no verdict. A
+# regex can start when there is no previous significant character, when
+# the previous significant character is an operator/opener
+# `([{,;:=!&|?~^<>+-*/%`, or when the previous identifier word is a
+# keyword that takes an expression (return, throw, typeof, case, delete,
+# void, in, of, instanceof, new, yield, await, else, do, default;
+# `extends` counts only while a class is pending (class_pending),
+# since it is a contextual keyword: class heritage is an expression,
+# so a / after a heritage extends opens a regex, but a bare
+# `extends` identifier divided by / stays division);
+# prev_sig and prev_word track those across lines, except return,
+# throw, and yield, which forbid a newline before the operand: at
+# a line end a genuine keyword is cleared and prev_sig resets to
+# statement position (""). A
+# previous identifier,
+# number, closing )/]/}, quote, or backtick means the / is division, with
+# two statement-position exceptions: a ) closing a control header
+# (if/while/for/switch/catch/with) and a } closing a block, tracked with
+# paren/brace stacks (pstack/bstack), allow a regex — a / after a
+# grouping ) or object-literal } is division. An adjacent second + or -
+# is postfix ++/-- (a value), so a / after x++ or x-- is division, and a
+# run of adjacent dots is the spread operator `...` (prev_sig "..."),
+# so a / after ... opens a regex while a single dot (x.y, 1.) does not.
+# A closing regex slash records prev_sig as "}" — a
+# value sentinel, not the "/" itself, so a division after a regex is not
+# re-read as a new regex; a word after "." (word_dot) is a property name,
+# never a keyword. A `(` after `await` is a control header when the word
+# before `await` is `for` (`for await (` or `for await(`): prev_prev_word,
+# shifted on every word flush, holds that word when `await` itself has
+# been flushed to prev_word. A pending `class` (class_pending, with
+# class_decl for a statement-position declaration, not a property
+# `obj.class`, and class_pdepth/class_brdepth for the paren and bracket
+# depths at which the `class` word was seen) is recorded wherever a
+# `class` word is flushed or met, and
+# a `{` at the recorded class_pdepth and class_brdepth while one is
+# pending is a block for a declaration and an object for a class
+# expression, so a `}` after a heritage call such as
+# `class X extends factory() {}` is a block close, not a value; a `{`
+# inside a heritage call at a different pdepth, or inside a computed
+# member expression (`class X extends bases[{}] {}`, where [ and ] do
+# not move pdepth but do move brdepth), does not consume the outer
+# pending class. A nested `class` before the outer body opens
+# saves the outer pending class on a small stack
+# (cstack/cstack_pdepth/cstack_brdepth/cdepth), restored when the pending class is
+# consumed. A `case` word, or a `default` word inside a block brace (a
+# switch body, not an object literal or top-level `export default`),
+# sets case_pending and records case_pdepth/case_bdepth at the word;
+# the following `:` sets case_colon, which makes a `class` after it a
+# declaration — a blanket prev_sig ":" rule would misclassify
+# `cond ? A : class {}` and `{ default: class {} }`. Only a `:` or
+# `;` at the recorded pdepth/bdepth converts or clears case_pending:
+# a `:` or `;` at a deeper depth is inside the case expression
+# (`case (cond ? a : b):`, `case {a: 1}:`) and leaves it pending. A
+# ternary `?` at the recorded depth (not `?.` or `??`) increments
+# case_ternary, so a `:` at the recorded depth first answers that
+# `?` and only a `:` with no pending `?` is the case terminator
+# (`case cond ? a : b:`). case_colon is cleared by any intervening
+# significant token. A label colon — a `:` whose previous
+# significant character is statement position ("", ";", "{", ":",
+# a control-header `)`, or a block-closing `}`) and whose innermost
+# brace is not an object literal — sets label_colon, kept across
+# following words and cleared by the next significant token. A `}`
+# counts only when it closed a block, not a value: a ternary first
+# branch ending in `}` (cond ? {} : function) leaves prev_sig "}"
+# but is an expression. A ternary colon (previous significant
+# character "?") and an object colon do not set it.
+# A `function` word sets func_kw and func_decl: a
+# declaration only in statement position (prev_sig "", ";", "{", "}",
+# a control-header `)`, case_colon, or label_colon) and not after an
+# expression keyword (return, throw, typeof,
+# and the rest). `export default function f() {}` and the anonymous
+# form are declarations too (HoistableDeclaration), so `default` is
+# not an expression keyword here: prev_sig is already statement
+# position and prev_word "default" must not force func_decl to false.
+# `export default /re/` still takes an expression, so `default` stays
+# in the regex-opener keyword list. func_decl marks the paren stack
+# entry "funcdecl", whose closing ) and body { are statement position.
+# class_decl uses the same statement-position test, plus label_colon.
+# `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
   in_s = ""
   esc = 0
   esc_nl = 0
+  in_re = 0
+  in_re_class = 0
+  prev_sig = ""
+  prev_word = ""
+  prev_prev_word = ""
+  prev_prev_prev_word = ""
+  cur_word = ""
+  word_dot = 0
+  dot_pending = 0
+  pdepth = 0
+  bdepth = 0
+  brdepth = 0
+  prev_adj = ""
+  dot_run = 0
+  prev_control_close = 0
+  prev_close = ""
+  last_paren_control = 0
+  stmt_close = 0
+  label_colon = 0
+  prev_brace_close = ""
+  last_paren_kind = ""
+  func_kw = 0
+  func_decl = 0
+  class_pending = 0
+  class_decl = 0
+  class_pdepth = 0
+  class_brdepth = 0
+  cdepth = 0
+  case_pending = 0
+  case_colon = 0
+  case_pdepth = 0
+  case_bdepth = 0
+  case_ternary = 0
   # The last real line: split() leaves an empty final element for a
   # trailing newline, which is not a line of its own.
   last = n
@@ -821,7 +958,17 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # A CR or FF inside a split line is a newline too: unescaped,
           # it ends the string here, as the \n separator below does.
           s = s c
+          prev_sig = in_s
+          prev_adj = in_s
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
+          case_colon = 0
+          dot_pending = 0
           in_s = ""
+          cur_word = ""
+          prev_word = ""
+          prev_prev_word = ""
           esc_nl = 0
           line = substr(line, 2)
         } else if (c == "\\") {
@@ -831,12 +978,65 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           line = substr(line, 2)
         } else if (c == in_s) {
           s = s c
+          prev_sig = c
+          prev_adj = c
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
+          case_colon = 0
+          dot_pending = 0
           in_s = ""
+          cur_word = ""
+          prev_word = ""
+          prev_prev_word = ""
           esc_nl = 0
           line = substr(line, 2)
         } else {
           s = s c
           esc_nl = 0
+          line = substr(line, 2)
+        }
+      } else if (in_re) {
+        # Inside a JS regex literal: blank the interior with spaces
+        # (same length, delimiters kept), so a // or /* in it is
+        # regex text, not a comment opener, and pattern text such as
+        # var(--ms-x) is not read by scan_css as a CSS use. A backslash
+        # escapes the next character whole, including inside a class;
+        # a ] exits a class; the first unescaped / outside a class
+        # closes it.
+        if (c == "\\") {
+          s = s " "
+          line = substr(line, 2)
+          if (length(line) > 0) {
+            s = s " "
+            line = substr(line, 2)
+          }
+        } else if (in_re_class) {
+          s = s " "
+          if (c == "]") in_re_class = 0
+          line = substr(line, 2)
+        } else if (c == "[") {
+          s = s " "
+          in_re_class = 1
+          line = substr(line, 2)
+        } else if (c == "/") {
+          s = s c
+          in_re = 0
+          # Value sentinel, not "/": a / after a regex is division.
+          prev_sig = "}"
+          prev_adj = "}"
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
+          case_colon = 0
+          cur_word = ""
+          prev_word = ""
+          prev_prev_word = ""
+          word_dot = 0
+          dot_pending = 0
+          line = substr(line, 2)
+        } else {
+          s = s " "
           line = substr(line, 2)
         }
       } else if (c == "\\") {
@@ -864,11 +1064,64 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             line = substr(line, 2)
           }
         }
+        cur_word = ""
+        prev_word = ""
+        prev_prev_word = ""
+        word_dot = 0
+        dot_pending = 0
+        # The escape is an identifier character (a value), not an
+        # operator: record it with the same value sentinel as a
+        # closing regex slash.
+        prev_sig = "}"
+        prev_adj = "}"
+        prev_control_close = 0
+        last_paren_control = 0
+        stmt_close = 0
+        label_colon = 0
+        prev_brace_close = ""
+        prev_close = ""
+        case_colon = 0
       } else if (c == "\"" || c == "'" || (mode == "js" && c == "`")) {
         # A quote outside a comment opens a string.
         s = s c
+        dot_pending = 0
+        prev_adj = c
+        prev_control_close = 0
+        last_paren_control = 0
+        stmt_close = 0
+        label_colon = 0
+        prev_brace_close = ""
+        prev_close = ""
+        case_colon = 0
         in_s = c
+        cur_word = ""
+        prev_word = ""
+        prev_prev_word = ""
         sstart = i
+        line = substr(line, 2)
+      } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && (index(" return throw typeof case delete void in of instanceof new yield await else do default ", " " eff " ") > 0 || (eff == "extends" && class_pending && ((cur_word != "" && (prev_word == "class" || prev_prev_word == "class")) || (cur_word == "" && (prev_prev_word == "class" || (prev_prev_word != "" && prev_prev_prev_word == "class"))))))) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0 || prev_sig == "..." || (prev_sig == ")" && prev_control_close) || (prev_sig == "}" && prev_close == "block"))))) {
+        # A / where a regex can start, and not // or /* (the guard
+        # falls through to the comment branches), opens a regex literal.
+        # A ) closing a control header (if/while/for/switch/catch/with)
+        # and a } closing a block are statement positions, so a / there
+        # opens a regex; a ) or } closing an expression or object literal
+        # is a value, so the / is division (see the tracking below).
+        s = s c
+        in_re = 1
+        in_re_class = 0
+        prev_adj = c
+        prev_control_close = 0
+        last_paren_control = 0
+        stmt_close = 0
+        label_colon = 0
+        prev_brace_close = ""
+        prev_close = ""
+        case_colon = 0
+        cur_word = ""
+        prev_word = ""
+        prev_prev_word = ""
+        word_dot = 0
+        dot_pending = 0
         line = substr(line, 2)
       } else if (mode == "js" && substr(line, 1, 2) == "//") {
         # A // outside a string starts a JS line comment: the rest
@@ -877,11 +1130,309 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         # executable code on the following lines.
         line = ""
       } else if (substr(line, 1, 2) == "/*") {
-        # A /* outside a string and a comment opens a comment.
+        # A /* outside a string and a comment opens a comment. Flush
+        # a word in progress first, as whitespace does: a comment
+        # is a token boundary, so class X/*c*/extends must not merge
+        # the name and the heritage keyword into one word.
+        if (cur_word != "") {
+          if (cur_word == "function") {
+            func_kw = 1
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
+          }
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          if (cur_word == "class" && !word_dot) {
+            if (class_pending) {
+              cdepth++
+              cstack[cdepth] = class_decl
+              cstack_pdepth[cdepth] = class_pdepth
+              cstack_brdepth[cdepth] = class_brdepth
+            }
+            class_pending = 1
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
+            class_pdepth = pdepth
+            class_brdepth = brdepth
+          }
+          case_colon = 0
+          prev_prev_prev_word = prev_prev_word
+          prev_prev_word = prev_word
+          prev_word = cur_word
+          cur_word = ""
+        }
+        prev_adj = ""
+        dot_run = 0
         line = substr(line, 3)
         in_c = 1
         cstart = i
       } else {
+        # Track the previous significant character/word for the JS
+        # regex-vs-division decision: identifier characters accumulate
+        # into cur_word, whitespace completes a word, and any other
+        # significant character (digit, punctuation) becomes prev_sig.
+        # A digit continues an identifier already under way (foo1,
+        # foo1return): digits may not start one, so a digit with no
+        # cur_word is a number and stays a value via prev_sig.
+        if (c ~ /[A-Za-z_$]/ || c ~ /[^\000-\177]/ || (cur_word != "" && c ~ /[0-9]/)) {
+          # A dot before the word makes it a property name. Capture
+          # that from dot_pending (set by the dot below), not from
+          # prev_sig, which still reads "." after a property word
+          # itself (obj.return return: the second return is genuine).
+          # dot_pending survives whitespace, so obj . return counts.
+          if (cur_word == "") { word_dot = dot_pending; dot_pending = 0 }
+          cur_word = cur_word c
+          prev_adj = c
+          prev_control_close = 0
+          last_paren_control = 0
+          prev_close = ""
+        } else if (c ~ /[[:space:]]/) {
+          if (cur_word != "") {
+            if (cur_word == "function") {
+              func_kw = 1
+              func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
+            }
+            if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+            if (cur_word == "class" && !word_dot) {
+              if (class_pending) {
+                cdepth++
+                cstack[cdepth] = class_decl
+                cstack_pdepth[cdepth] = class_pdepth
+                cstack_brdepth[cdepth] = class_brdepth
+              }
+              class_pending = 1
+              class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
+              class_pdepth = pdepth
+              class_brdepth = brdepth
+            }
+            case_colon = 0
+            prev_prev_prev_word = prev_prev_word
+            prev_prev_word = prev_word
+            prev_word = cur_word
+            cur_word = ""
+          }
+          # word_dot persists with prev_word: a flushed property
+          # name is still a property name at the next /.
+          # prev_adj clears: only an immediately adjacent second
+          # + or - is a postfix ++/--, not a separate operator.
+          # dot_run clears too: dots separated by whitespace are not
+          # a spread operator.
+          prev_adj = ""
+          dot_run = 0
+        } else if (mode == "js" && c == "(") {
+          # Remember whether this paren is a control header so its
+          # closing ) can be told from an expression grouping.
+          eff = (cur_word != "" ? cur_word : prev_word)
+          if (eff == "function") {
+            func_kw = 1
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
+          }
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          if (cur_word == "class" && !word_dot) {
+            if (class_pending) {
+              cdepth++
+              cstack[cdepth] = class_decl
+              cstack_pdepth[cdepth] = class_pdepth
+              cstack_brdepth[cdepth] = class_brdepth
+            }
+            class_pending = 1
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
+            class_pdepth = pdepth
+            class_brdepth = brdepth
+          }
+          case_colon = 0
+          pdepth++
+          if (func_kw) {
+            pstack[pdepth] = (func_decl ? "funcdecl" : "funcexpr")
+            func_kw = 0
+            func_decl = 0
+          } else {
+            pstack[pdepth] = (eff != "" && !word_dot && (index(" if while for switch catch with ", " " eff " ") > 0 || (eff == "await" && (prev_word == "for" || prev_prev_word == "for")))) ? "control" : "expr"
+          }
+          cur_word = ""
+          prev_word = ""
+          prev_prev_word = ""
+          word_dot = 0
+          dot_pending = 0
+          prev_sig = c
+          prev_adj = c
+          prev_control_close = 0
+          last_paren_control = 0
+          stmt_close = 0
+          label_colon = 0
+          prev_brace_close = ""
+          prev_close = ""
+        } else if (mode == "js" && c == "{") {
+          # Remember whether this brace is a block or an object
+          # literal so its closing } can be told apart. A block
+          # follows a control header, else/try/do/finally, or a
+          # statement position; any other context is an expression.
+          eff = (cur_word != "" ? cur_word : prev_word)
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          case_colon = 0
+          bdepth++
+          # A pending class body at the pdepth and bracket depth
+          # recorded for it is a block for a class declaration and an
+          # object for a class expression, even after a heritage call
+          # (class X extends factory() {}). A { at a different pdepth
+          # (the body of a nested class inside factory(...)) or inside
+          # a computed member expression (class X extends bases[{}] {},
+          # where [ and ] do not move pdepth) does not consume the outer
+          # pending class.
+          if (class_pending && !(prev_sig == ")" && (last_paren_kind == "funcdecl" || last_paren_kind == "funcexpr")) && pdepth == class_pdepth && brdepth == class_brdepth) {
+            bstack[bdepth] = class_decl ? "block" : "object"
+            class_pending = 0
+            if (cdepth > 0) {
+              class_decl = cstack[cdepth]
+              class_pdepth = cstack_pdepth[cdepth]
+              class_brdepth = cstack_brdepth[cdepth]
+              cdepth--
+              class_pending = 1
+            }
+          } else if (eff != "" && index(" return throw typeof delete void yield await new case in of instanceof default ", " " eff " ") > 0) {
+            bstack[bdepth] = "object"
+          } else if ((eff != "" && index(" else try do finally ", " " eff " ") > 0) || prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}" || (prev_sig == ")" && last_paren_control) || (prev_sig == ")" && last_paren_kind == "funcdecl") || (prev_sig == ":" && !(bdepth > 1 && bstack[bdepth-1] == "object"))) {
+            # A : is a label or switch-case block unless the
+            # innermost enclosing brace is an object literal.
+            bstack[bdepth] = "block"
+          } else {
+            bstack[bdepth] = "object"
+          }
+          cur_word = ""
+          prev_word = ""
+          prev_prev_word = ""
+          word_dot = 0
+          dot_pending = 0
+          prev_sig = c
+          prev_adj = c
+          prev_control_close = 0
+          stmt_close = 0
+          label_colon = 0
+          prev_brace_close = ""
+          prev_close = ""
+        } else if (mode == "js" && c == ")") {
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          case_colon = 0
+          last_paren_kind = (pdepth > 0) ? pstack[pdepth--] : ""
+          prev_control_close = (last_paren_kind == "control") ? 1 : 0
+          # Kept across following words (function/class/name) so a
+          # declaration after a control header is recognised; cleared
+          # by the next significant token (below).
+          stmt_close = prev_control_close
+          last_paren_control = prev_control_close
+          label_colon = 0
+          prev_brace_close = ""
+          prev_close = ""
+          cur_word = ""
+          prev_word = ""
+          prev_prev_word = ""
+          word_dot = 0
+          dot_pending = 0
+          prev_sig = c
+          prev_adj = c
+        } else if (mode == "js" && c == "}") {
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          case_colon = 0
+          prev_close = (bdepth > 0 && (top = bstack[bdepth--]) == "block") ? "block" : "value"
+          prev_control_close = 0
+          cur_word = ""
+          prev_word = ""
+          prev_prev_word = ""
+          word_dot = 0
+          dot_pending = 0
+          prev_sig = c
+          prev_adj = c
+          stmt_close = 0
+          label_colon = 0
+          prev_brace_close = prev_close
+        } else {
+          # Bracket depth: [ and ] never move pdepth, but a { inside a
+          # computed member expression (class X extends bases[{}] {}) sits
+          # at the class's recorded pdepth and must not consume the pending
+          # class body; the body brace is the one at the recorded bracket
+          # depth as well.
+          if (c == "[") brdepth++
+          else if (c == "]") brdepth--
+          colon_prev_sig = prev_sig
+          colon_prev_close = prev_brace_close
+          if (cur_word == "function") {
+            func_kw = 1
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
+          }
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          if (cur_word == "class" && !word_dot) {
+            if (class_pending) {
+              cdepth++
+              cstack[cdepth] = class_decl
+              cstack_pdepth[cdepth] = class_pdepth
+              cstack_brdepth[cdepth] = class_brdepth
+            }
+            class_pending = 1
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
+            class_pdepth = pdepth
+            class_brdepth = brdepth
+          }
+          case_colon = 0
+          cur_word = ""
+          prev_word = ""
+          prev_prev_word = ""
+          word_dot = 0
+          # An adjacent second + or - is postfix ++/--, a value:
+          # record the value sentinel so a following / is division,
+          # not a regex opener (x++ / 2, not x++ /re/).
+          # An adjacent dot extends a dot run: a run of three is the
+          # spread operator, recorded as prev_sig "..." so a following
+          # / opens a regex. A run of one or two stays prev_sig ".",
+          # a value marker, so x.y and 1..default are still member
+          # access (word_dot still applies).
+          case_prev_adj = prev_adj
+          if (c == ".") {
+            dot_run = (prev_adj == ".") ? dot_run + 1 : 1
+            # Only a single (or doubled) member-access dot makes the
+            # next word a property: not a spread ... (the next word
+            # is a value), and not a decimal point (1. return: prev_sig
+            # is the digit, unlike foo1. where identifier chars leave
+            # prev_sig at the preceding operator).
+            dot_pending = (dot_run < 3 && prev_sig !~ /[0-9]/) ? 1 : 0
+            prev_sig = (dot_run >= 3) ? "..." : "."
+            prev_adj = "."
+          } else {
+            dot_pending = 0
+            dot_run = 0
+            prev_sig = ((c == "+" || c == "-") && prev_adj == c) ? "}" : c
+            # The sentinel doubles as prev_adj, so a third adjacent
+            # + or - is a binary operator again (x+++ /re/ is x++
+            # plus a regex), not another postfix.
+            prev_adj = prev_sig
+          }
+          if (c == "?") {
+            if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth && case_prev_adj != "?" && substr(line, 2, 1) != "?" && (substr(line, 2, 1) != "." || substr(line, 3, 1) ~ /[0-9]/)) case_ternary++
+          } else if (c == ":") {
+            if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth) {
+              if (case_ternary > 0) case_ternary--
+              else { case_colon = 1; case_pending = 0; case_ternary = 0 }
+              label_colon = 0
+            } else if (((colon_prev_sig == "" || colon_prev_sig == ";" || colon_prev_sig == "{" || colon_prev_sig == ":") || (colon_prev_sig == ")" && stmt_close) || (colon_prev_sig == "}" && colon_prev_close == "block")) && !(bdepth > 0 && bstack[bdepth] == "object")) {
+              # A label colon: the statement before the colon started at
+              # statement position, and the innermost brace is not an
+              # object literal. A "}" alone is not enough: a ternary
+              # first branch ending in "}" (cond ? {} : function)
+              # also leaves prev_sig "}", but that close is a value,
+              # not a block. A ternary colon (colon_prev_sig "?") and
+              # an object colon do not set it, so a function/class
+              # after them stays an expression.
+              label_colon = 1
+            } else {
+              label_colon = 0
+            }
+          } else if (c == ";") {
+            if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth) {
+              case_pending = 0
+              case_ternary = 0
+            }
+          }
+          prev_control_close = 0
+          stmt_close = 0
+          if (c != ":") { label_colon = 0; prev_brace_close = "" }
+          prev_close = ""
+        }
         s = s c
         line = substr(line, 2)
       }
@@ -897,10 +1448,93 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # unterminated-string verdict below — only a string still open at
     # end of text does.
     if (i < last) {
-      if (in_s != "" && !esc && !esc_nl && !(mode == "js" && in_s == "`")) in_s = ""
+      if (in_s != "" && !esc && !esc_nl && !(mode == "js" && in_s == "`")) {
+        prev_sig = in_s
+        prev_adj = in_s
+        prev_control_close = 0
+        prev_close = ""
+        dot_pending = 0
+        in_s = ""
+        cur_word = ""
+        prev_word = ""
+        prev_prev_word = ""
+      }
       esc = 0
       esc_nl = 0
     }
+    if (cur_word != "") {
+      if (cur_word == "function") {
+        func_kw = 1
+        func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
+      }
+      if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+      if (cur_word == "class" && !word_dot) {
+        if (class_pending) {
+          cdepth++
+          cstack[cdepth] = class_decl
+          cstack_pdepth[cdepth] = class_pdepth
+          cstack_brdepth[cdepth] = class_brdepth
+        }
+        class_pending = 1
+        class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
+        class_pdepth = pdepth
+        class_brdepth = brdepth
+      }
+      case_colon = 0
+      prev_prev_prev_word = prev_prev_word
+      prev_prev_word = prev_word
+      prev_word = cur_word
+      cur_word = ""
+      # word_dot persists with prev_word: a word flushed at the line
+      # end is still a property name for the next line's decision.
+    }
+    # return, throw, and yield forbid a line terminator before
+    # their operand: a { on the next line is a block, not the
+    # operand (return\n{}). debugger, break, and continue are
+    # statements that end at the line boundary (ASI; a break or
+    # continue label must be on the same line): the next line starts
+    # at statement position. Check prev_word here, not only in the
+    # flush above: a trailing space flushes the word earlier, and
+    # that path must not let the keyword survive the line end.
+    # Clearing the keyword also resets prev_sig to statement
+    # position (""): the previous significant character (e.g. the
+    # ) of if (x)) must not survive as a value, or a / on the next
+    # line would read as division and hide a regex such as /[//]/.
+    # A word after a dot (word_dot) is a property name, not the
+    # keyword (obj.return, obj.debugger): prev_sig stays ".", so a /
+    # on the next line is division continuing the property access.
+    # The other expression keywords (typeof, delete, void, await,
+    # case, new, ...) take an operand on the next line, so prev_word
+    # must survive the line end for the / or { decision there
+    # (if (x) typeof\n/[//]/ is a regex, not division).
+    # A break or continue label is on the same line as its keyword,
+    # so at the line end prev_word holds the label and prev_prev_word
+    # the keyword (bc_label): the statement still ends at the line
+    # boundary and the next line starts at statement position. A label
+    # is a plain identifier, never a property name, so word_dot does
+    # not apply to this case and the prev_sig reset is not guarded by
+    # it (invalid input such as continue obj.x fails closed).
+    bc_label = (prev_word != "" && (prev_prev_word == "break" || prev_prev_word == "continue")) ? 1 : 0
+    if (prev_word == "return" || prev_word == "throw" || prev_word == "yield" || prev_word == "debugger" || prev_word == "break" || prev_word == "continue" || bc_label) {
+      prev_word = ""
+      prev_prev_word = ""
+      if (!word_dot || bc_label) {
+        prev_sig = ""
+        prev_control_close = 0
+        last_paren_control = 0
+        prev_close = ""
+      }
+    }
+    # prev_adj does not survive a newline: a + on the next line is
+    # a fresh operator, not a postfix (x+\n+ /re/ is not x++ /re/).
+    # A dot run does not survive it either: dots on different lines
+    # are not a spread operator.
+    prev_adj = ""
+    dot_run = 0
+    # A regex cannot span lines: reset it at every line boundary,
+    # with no verdict, like the string reset above.
+    in_re = 0
+    in_re_class = 0
     out = out s "\n"
   }
   if (in_c)
@@ -1105,7 +1739,9 @@ function script_executes(has_type, type, has_nomodule,   v) {
 # newline itself continues the string. A string still open at the end of the
 # text runs to the end and emits no verdict, as strip_css_comments already
 # reports it as TOKEN_UNREC before this scan runs. In JS text ("js" mode: a design .js file or an inline script) strings
-# are not skipped, as their content can carry CSS the browser applies. The
+# are not skipped, as their content can carry CSS the browser applies;
+# regex interiors are already blanked by strip_css_comments, so pattern
+# text is not scanned here. The
 # function name is read the way a browser reads it: an identifier decoded
 # from CSS escapes, matched
 # ASCII case-insensitively against "var" (a browser calls var() for VAR( and

@@ -1071,6 +1071,533 @@ t("passes when a design JS file uses only defined tokens behind JS line comments
   assert.equal(status, 0, output);
 });
 
+t("passes when a design JS file carries an undefined token only inside JS line comments", () => {
+  const root = makeRepoCopy();
+  // The headline #58 case: a var() in an own-line // comment and in a
+  // trailing // comment is comment text, not a use; only the defined
+  // token in real code is scanned, so the gate stays green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    '// var(--ms-no-such-token)\nel.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex character class containing //", () => {
+  const root = makeRepoCopy();
+  // The // inside /[//]/ is regex text, not a line comment: the var()
+  // after the regex is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var re = /[//]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex character class containing /*", () => {
+  const root = makeRepoCopy();
+  // The /* inside /[/*]/ is regex text, not a block comment: the var()
+  // after the regex is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var re = /[/*]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex with an escaped slash", () => {
+  const root = makeRepoCopy();
+  // The \/ inside /a\/b/ is an escaped regex character, not the closing
+  // slash: the var() after the regex is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var re = /a\\/b/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a regex character class containing // precedes only a defined token", () => {
+  const root = makeRepoCopy();
+  // Guard against a false verdict: /[//]/ plus only a defined token in
+  // real code keeps the gate green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var re = /[//]/; el.style.color = "var(--ms-primary)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a division after a regex literal leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // A / after a regex literal is division, not a new regex: the
+  // trailing // comment must still be dropped, not scanned as code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = /re/ / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a keyword-named property is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // obj.in is a property name, not the `in` keyword: the / is
+  // division and the trailing // comment is still dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = obj.in / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a control-statement closing parenthesis", () => {
+  const root = makeRepoCopy();
+  // A / after if (...) opens a regex in real JS: the // inside /[//]/
+  // is regex text, not a line comment, so the var() after it is real
+  // code and must be scanned. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after typeof split across lines", () => {
+  const root = makeRepoCopy();
+  // typeof takes an operand, so a newline after it is not ASI: the /
+  // on the next line opens a regex, and the // inside /[//]/ is
+  // regex text, not a line comment. Clearing the keyword at the
+  // line end hid the var() after it. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (x) typeof\n/[//]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when an object literal after typeof split across lines is divided", () => {
+  const root = makeRepoCopy();
+  // typeof {} on the next line is an object literal operand, not a
+  // block, so the / after it is division and the // comment is
+  // dropped. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'typeof\n{} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a block split after yield", () => {
+  const root = makeRepoCopy();
+  // yield forbids a line terminator before its operand, so a { on
+  // the next line is a block: the / after its closing } opens a
+  // regex, not division. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function* g() { yield\n{} /[//]/; el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a block split after yield with a trailing space", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes yield before the line end; the
+  // line-end keyword clear must still apply, so a { on the next
+  // line is a block and the / after it opens a regex.
+  // (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function* g() { yield \n{} /[//]/; el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a block split after throw", () => {
+  const root = makeRepoCopy();
+  // throw forbids a line terminator before its operand, so the
+  // scanner treats a { on the next line as a block, not an
+  // operand: the / after its closing } opens a regex. (Review
+  // finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() { throw\n{} /[//]/; el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a block-closing brace", () => {
+  const root = makeRepoCopy();
+  // A / at statement position after a block-closing } opens a regex:
+  // the // inside /[//]/ is regex text and the var() after it is real
+  // code. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) { } /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a division after a postfix ++ leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // x++ is a value, so the / is division, not a regex opener: the
+  // // comment must be dropped, not scanned. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'x++ / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a division after a postfix -- leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // Same as ++: x-- / 2 is division, the trailing // is a comment.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'x-- / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a division after an identifier with a digit leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // Digits continue an identifier: foo1return is one identifier,
+  // not the keyword return, so the / is division and the trailing
+  // // comment is dropped. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'foo1return / 2; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an expression-parenthesised value is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // (x) is a value, not a control header: the / is division and the
+  // trailing // comment must be dropped, not treated as a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    '(x) / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an object literal is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // } closing an object literal is a value, not a block: the / is
+  // division and the trailing // comment must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var o = { a: 1 } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an object literal after return is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // return {a:1} is a value: the / is division, not a regex opener.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() { return { a: 1 } / 2; } el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a method named like a control keyword is called and divided", () => {
+  const root = makeRepoCopy();
+  // a.if(x) is a property call, not an if header: the / is division.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'a.if(x) / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a function expression body is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // A function body is a value in expression position: the / after
+  // its closing } is division, not a regex opener.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var f = function() { } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an arrow function body is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // An arrow function is a value: the / after its body is division.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var f = () => { } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a regex follows a postfix increment plus a binary plus", () => {
+  const root = makeRepoCopy();
+  // x+++ is x++ followed by binary +, so the / opens a regex and
+  // the var() after it is real code. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'x+++ /[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a function declaration body", () => {
+  const root = makeRepoCopy();
+  // A function declaration's closing } is statement position, so
+  // the / opens a regex and the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after else", () => {
+  const root = makeRepoCopy();
+  // else takes a statement, so a / there opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (x) {} else /[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+});
+
+t("fails when an undefined token follows a regex after throw", () => {
+  const root = makeRepoCopy();
+  // throw takes an expression, so the / after it opens a regex: the //
+  // inside /[//]/ is regex text, not a line comment, and the var()
+  // after it is real code. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'throw /[//]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a function expression thrown is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // throw function(){} is an expression, not a declaration: the /
+  // after its body is division, so the trailing // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'throw function() { } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after export default", () => {
+  const root = makeRepoCopy();
+  // export default takes an expression, so the / after default opens
+  // a regex and the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'export default /[//]/; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after an exported default function declaration", () => {
+  const root = makeRepoCopy();
+  // export default function f(){} is a declaration (HoistableDeclaration),
+  // not an expression: the / after its body opens a regex, so the //
+  // inside /[//]/ is regex text and the var() after it is real code.
+  // default must not force func_decl to false. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'export default function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a function expression assigned to a variable is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // var f = function(){} is an expression, not a declaration: the /
+  // after its body is division, so the trailing // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var f = function() { } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when an object literal as export default is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // export default {a:1} is an object literal: the / after its }
+  // is division, not a regex opener.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'export default { a: 1 } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a spread operator", () => {
+  const root = makeRepoCopy();
+  // ... takes an expression, so the / after it opens a regex and the
+  // var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var a = [.../[//]/]; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a decimal point is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // A single dot is a value marker, not the spread operator: the /
+  // after 1. is division and the trailing // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = 1. / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a member named like a keyword follows a decimal point and is divided", () => {
+  const root = makeRepoCopy();
+  // 1..default is a decimal point plus member access, not the spread
+  // operator: the / is division and the trailing // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = 1..default / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a label block", () => {
+  const root = makeRepoCopy();
+  // foo: {} is a labeled block, not an object literal: the / after
+  // its closing } opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'foo: {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+});
+
+t("fails when an undefined token follows a regex split after a newline plus", () => {
+  const root = makeRepoCopy();
+  // x+ on one line and + /re/ on the next is not postfix x++:
+  // the / opens a regex and the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'x+\n+ /[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+});
+
+t("passes when a nested object literal after a colon is divided", () => {
+  const root = makeRepoCopy();
+  // { b: 1 } inside an object literal is an object, not a block:
+  // the / after its } is division and the // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var o = { a: { b: 1 } / 2 }; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a function expression returned directly is divided", () => {
+  const root = makeRepoCopy();
+  // return function(){} is an expression, not a declaration: the
+  // / after its body is division.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function outer() { return function() { } / 2; } el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a typed inline script carries an undefined token only inside a JS line comment", () => {
+  const root = makeRepoCopy();
+  // Inline scripts go through the same JS stripping as design .js
+  // files: the trailing // comment is dropped, and only the defined
+  // token in real code is scanned.
+  mutate(
+    root,
+    PAGE,
+    '<script src="../design/theme.js"></script>',
+    '<script src="../design/theme.js"></script>\n' +
+      '    <script type="text/javascript">document.body.style.color = "var(--ms-border)"; // var(--ms-no-such-token)</script>'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("fails when the page uses a class defined only in a design CSS file it does not load", () => {
   const root = makeRepoCopy();
   // A class defined only in an extra design CSS file the page does not link
@@ -1183,6 +1710,57 @@ t("fails when a design file cannot be read", () => {
   assert.equal(status, 1, output);
   assert.match(output, /FAIL: design\/ carries a file the scan cannot read:/);
   assert.match(output, /design\/dangling\.css a design file the scan cannot read/);
+});
+
+t("fails quickly on a FIFO under design/ instead of blocking the scan", (context) => {
+  const root = makeRepoCopy();
+  const fifoPath = path.join(root, "design/x.css");
+  const fifo = spawnSync("mkfifo", [fifoPath]);
+  if (fifo.error || fifo.status !== 0) {
+    context.skip("mkfifo unavailable");
+    return;
+  }
+  // A dedicated run with a timeout, not runValidate: the point is that the
+  // gate fails fast instead of blocking on opening the FIFO. The copy's
+  // validate.sh runs the suite itself, so keep the fixture stand-down.
+  const result = spawnSync("bash", ["scripts/validate.sh"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30000,
+    env: { ...process.env, MS_UI_NAMESPACING_FIXTURE: "1" },
+  });
+  const output = (result.stdout || "") + (result.stderr || "");
+  assert.equal(result.error, undefined, output);
+  assert.equal(result.status, 1, output);
+  assert.match(output, /FAIL:.*design\/x\.css/);
+  assert.match(output, /neither a regular file nor a readable symlink/);
+});
+
+t("fails quickly on a symlink to a FIFO under design/ instead of blocking the scan", (context) => {
+  const root = makeRepoCopy();
+  // A symlink passes -L, but following it opens the FIFO and blocks the
+  // same way as a direct FIFO entry, so the guard must look through it.
+  // The FIFO itself lives outside design/ so only the symlink is enumerated.
+  const fifo = spawnSync("mkfifo", [path.join(root, "fifo-target")]);
+  if (fifo.error || fifo.status !== 0) {
+    context.skip("mkfifo unavailable");
+    return;
+  }
+  fs.symlinkSync(
+    path.join(root, "fifo-target"),
+    path.join(root, "design/link.css")
+  );
+  const result = spawnSync("bash", ["scripts/validate.sh"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30000,
+    env: { ...process.env, MS_UI_NAMESPACING_FIXTURE: "1" },
+  });
+  const output = (result.stdout || "") + (result.stderr || "");
+  assert.equal(result.error, undefined, output);
+  assert.equal(result.status, 1, output);
+  assert.match(output, /FAIL:.*design\/link\.css/);
+  assert.match(output, /neither a regular file nor a readable symlink/);
 });
 
 t("fails when a var() name carries non-ASCII identifier characters", () => {
@@ -1924,4 +2502,836 @@ t("passes a clean repo", () => {
   assert.match(output, /ok: all --ms-\* tokens used are defined in tokens\.css/);
   assert.match(output, /ok: all ms-\* classes used in the reference page are defined/);
   assert.match(output, /ok: reference page loads the shipped assets/);
+});
+
+t("fails when an undefined token follows a regex after a for await header", () => {
+  const root = makeRepoCopy();
+  // A / after for await (...) opens a regex in real JS: the // inside
+  // /[//]/ is regex text, not a line comment, so the var() after it
+  // is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'async function f() { for await (const x of xs) /[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration with a heritage call", () => {
+  const root = makeRepoCopy();
+  // The { after factory() is a class-declaration body, not an object
+  // literal: its closing } is statement position, so the / after it
+  // opens a regex and the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends factory() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex as class heritage", () => {
+  const root = makeRepoCopy();
+  // `extends` takes an expression, so a / after it opens a regex:
+  // the // inside /[//]/ is regex text, not a line comment, so the
+  // var() after it is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends /[//]/.constructor {} ; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex as class heritage split across lines", () => {
+  const root = makeRepoCopy();
+  // The heritage expression may start on the next line: `extends`
+  // must survive the line end as a regex-opener keyword.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends\n/[//]/.constructor {} ; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a property named extends is divided", () => {
+  const root = makeRepoCopy();
+  // obj.extends is a property name, not the heritage keyword: the /
+  // is division and the trailing // comment must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = obj.extends / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex as class heritage glued to a comment", () => {
+  const root = makeRepoCopy();
+  // A comment is a token boundary: class X/*c*/extends must not
+  // merge the name and the heritage keyword into one word.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X/*c*/extends /[//]/.constructor {} ; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex as class heritage after a comment before the class name", () => {
+  const root = makeRepoCopy();
+  // class/*c*/X must flush `class` as a word, not merge it with
+  // the class name, so the heritage extends is recognised.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class/*c*/X extends /[//]/.constructor {} ; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a bare extends identifier is divided", () => {
+  const root = makeRepoCopy();
+  // `extends` is a contextual keyword, not a reserved word: as a
+  // plain identifier it is a value, so the / is division and the
+  // trailing // comment must be dropped. Only a heritage extends
+  // (while a class is pending) opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var extends = 10; var n = extends / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after the outer class body following a heritage function", () => {
+  const root = makeRepoCopy();
+  // The heritage function body is not the class body: the outer
+  // class body that follows it is a declaration body, so its
+  // closing } is statement position and the / opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends function() {} {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when a bare extends inside a heritage call is divided and a later regex follows", () => {
+  const root = makeRepoCopy();
+  // The inner extends is an identifier argument, not heritage:
+  // its / is division, and the /[//]/ after the class body opens
+  // a regex, so the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends factory(extends / 2) {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when a bare extends inside a heritage function body is divided and a later regex follows", () => {
+  const root = makeRepoCopy();
+  // The extends inside the heritage function body is an
+  // identifier, not heritage: its / is division, and the
+  // /[//]/ after the outer class body opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends function() { return extends / 2; } {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a heritage function expression is divided", () => {
+  const root = makeRepoCopy();
+  // The function body is not the pending class body: its closing }
+  // is a value, so the / is division and the trailing // comment
+  // must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends function() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a heritage class expression is divided", () => {
+  const root = makeRepoCopy();
+  // A class after `extends` is a class expression, a value: the /
+  // is division and the trailing // comment must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends class {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a class expression with a heritage call is divided", () => {
+  const root = makeRepoCopy();
+  // var C = class ... {} is a class expression, a value: the / is
+  // division and the trailing // comment must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var C = class extends factory() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a class expression is divided", () => {
+  const root = makeRepoCopy();
+  // A bare class expression is a value: the / is division and the
+  // trailing // comment must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var C = class {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a class declaration with a nested class in a heritage call", () => {
+  const root = makeRepoCopy();
+  // The inner class body inside factory(...) is at pdepth 1 and must
+  // not consume the outer pending class: the outer { after the call
+  // is a class-declaration body, so the / after it opens a regex and
+  // the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends factory(class Y {}) {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration with a parenthesised nested class in heritage", () => {
+  const root = makeRepoCopy();
+  // Same as the nested heritage call, but the nested class is
+  // parenthesised: its body is at pdepth 1, the outer body at pdepth
+  // 0, so the outer { is a class-declaration body and the / after
+  // it opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends (class Y {}) {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration after a switch case", () => {
+  const root = makeRepoCopy();
+  // A class after a switch `case 1:` colon is a declaration, not a
+  // class expression: its closing } is statement position, so the /
+  // after it opens a regex and the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'switch (x) { case 1: class Y {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration after a switch default", () => {
+  const root = makeRepoCopy();
+  // A class after a switch `default:` colon is a declaration: its
+  // closing } is statement position, so the / after it opens a regex
+  // and the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'switch (x) { default: class Y {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a class expression in a ternary alternative is divided", () => {
+  const root = makeRepoCopy();
+  // A class after a ternary `:` is a class expression, a value: the
+  // / is division and the trailing // comment must be dropped. A
+  // blanket prev_sig ":" declaration rule would misclassify it.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = cond ? A : class {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a class expression under an object-property default key is divided", () => {
+  const root = makeRepoCopy();
+  // `{ default: class {} }` is an object literal, not a switch body:
+  // the class is an expression, a value, so the / is division and
+  // the trailing // comment must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var o = { default: class {} } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a class declaration after a switch case with a parenthesised ternary", () => {
+  const root = makeRepoCopy();
+  // The `:` inside `case (cond ? a : b)` is at a deeper paren depth
+  // than the `case` word, so it is inside the case expression and
+  // must not consume case_pending: the terminating `:` after `)`
+  // makes the class a declaration, its closing } is statement
+  // position, so the / after it opens a regex and the var() after
+  // it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'switch (x) { case (cond ? a : b): class Y {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration after a switch case with an unparenthesised ternary", () => {
+  const root = makeRepoCopy();
+  // The `:` answering the ternary `?` in `case cond ? a : b` is at the
+  // recorded depth, so case_ternary must absorb it: only the next
+  // `:` makes the class a declaration, its closing } is statement
+  // position, so the / after it opens a regex and the var() after
+  // it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'switch (x) { case cond ? a : b: class Y {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration after a switch case with a ternary numeric literal", () => {
+  const root = makeRepoCopy();
+  // `cond ?.5` is a ternary with numeric literal .5, not optional
+  // chaining: the `?` counts, so the `:` answering it does not
+  // terminate the case and the next `:` makes the class a
+  // declaration, whose closing } is statement position.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'switch (x) { case cond ?.5 : b: class Y {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration after a switch case with an object literal", () => {
+  const root = makeRepoCopy();
+  // The `:` inside `case {a: 1}` is at a deeper brace depth than the
+  // `case` word, so it is inside the case expression and must not
+  // consume case_pending: the terminating `:` after `}` makes the
+  // class a declaration, its closing } is statement position, so
+  // the / after it opens a regex and the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'switch (x) { case {a: 1}: class Y {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after return split across lines", () => {
+  const root = makeRepoCopy();
+  // A line terminator after return ends the statement, so the /
+  // on the next line opens a regex, not division after the if
+  // header's ): the // inside /[//]/ is regex text, not a line
+  // comment, and the var() after it is real code. The line-end
+  // keyword clear must also reset prev_sig to statement position.
+  // (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() { if (x) return\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after return split across lines with a trailing space", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes return before the line end; the
+  // line-end keyword clear and prev_sig reset must still apply,
+  // so the / on the next line opens a regex. (Review finding
+  // on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() { if (x) return \n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after yield split across lines", () => {
+  const root = makeRepoCopy();
+  // Same line-end ASI class as return: a line terminator after
+  // yield ends the statement, so the / on the next line opens a
+  // regex, not division after the if header's ). The line-end
+  // keyword clear must also reset prev_sig to statement position.
+  // (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function* g() { if (x) yield\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after throw split across lines", () => {
+  const root = makeRepoCopy();
+  // Same line-end class as return and yield: the scanner treats a
+  // line terminator after throw fail-closed as ending the
+  // statement (as it does for throw\n{}), so the / on the next
+  // line opens a regex and the // inside /[//]/ is regex text.
+  // (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() { if (x) throw\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after debugger split across lines", () => {
+  const root = makeRepoCopy();
+  // debugger is a statement that ends at the line boundary (ASI), so
+  // the / on the next line opens a regex, not division: the // inside
+  // /[//]/ is regex text, not a line comment, and the var() after it
+  // is real code. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'debugger\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after debugger split across lines with a trailing space", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes debugger before the line end; the
+  // line-end keyword clear must still apply. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'debugger \n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after break split across lines", () => {
+  const root = makeRepoCopy();
+  // break ends at the line boundary (ASI; a label must be on the same
+  // line), so the / on the next line opens a regex. (Review finding
+  // on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'while (x) { break\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after continue split across lines", () => {
+  const root = makeRepoCopy();
+  // Same line-end ASI class as break: continue ends the statement at
+  // the line boundary, so the / on the next line opens a regex.
+  // (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'while (x) { continue\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a division after a property named debugger split across lines leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // obj.debugger is a property name (word_dot), not the debugger
+  // statement: the line-end keyword clear must not reset prev_sig,
+  // so the / on the next line is division and the trailing // comment
+  // is dropped. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x = obj.debugger\n/ 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when a regex follows a genuine return after a property named return split across lines", () => {
+  const root = makeRepoCopy();
+  // The second return is genuine, not a property: word_dot must
+  // not go stale from obj.return, or the line-end reset is skipped
+  // and the / on the next line reads as division. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() { obj.return\nreturn\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when a regex follows typeof after a spread operator", () => {
+  const root = makeRepoCopy();
+  // ... is the spread operator, not member access: typeof is a
+  // genuine keyword and the / opens a regex. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    '[...typeof /[//]/]; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a division after a property named return on a digit-ending identifier split across lines leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // foo1.return is a property name: the decimal-point guard on
+  // dot_pending must not mistake an identifier ending in a digit
+  // for a number. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x = foo1.return\n/ 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a division after a property named return split across lines leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // obj.return is a property name (word_dot), not the return
+  // keyword: the line-end keyword clear must not reset prev_sig,
+  // so the / on the next line is division and the trailing //
+  // comment is dropped, not scanned. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x = obj.return\n/ 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a labeled break split across lines", () => {
+  const root = makeRepoCopy();
+  // A break label is on the same line as the keyword, so at the line
+  // end prev_word holds the label and prev_prev_word the keyword: the
+  // statement still ends at the line boundary (ASI) and the / on the
+  // next line opens a regex, not division. The label must not defeat
+  // the line-end keyword reset. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'outer: while (x) { foo()\nbreak outer\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a labeled continue split across lines", () => {
+  const root = makeRepoCopy();
+  // Same line-end ASI class as a labeled break: continue with a label
+  // ends at the line boundary, so the / on the next line opens a
+  // regex and the // inside /[//]/ is regex text. (Review finding
+  // on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'outer: while (x) { foo()\ncontinue outer\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a division after a property named break split across lines leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // obj.break is a property name (word_dot), not the break
+  // keyword: the line-end keyword clear must not reset prev_sig,
+  // so the / on the next line is division and the trailing // comment
+  // is dropped. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x = obj.break\n/ 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a class declaration with a computed heritage expression", () => {
+  const root = makeRepoCopy();
+  // [ and ] do not move pdepth, so the { of the object literal inside
+  // bases[{}] sits at the class's recorded pdepth and must not consume
+  // the pending class body: the real body { after ] is a
+  // class-declaration body, its closing } is statement position, and
+  // the / after it opens a regex. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends bases[{}] {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration with a nested class in a computed heritage expression", () => {
+  const root = makeRepoCopy();
+  // A nested class inside the computed heritage expression saves and
+  // restores the outer pending class together with its bracket depth:
+  // the outer body { after ] is still a class-declaration body. (Review
+  // finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends bases[{ class Y {} }] {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a labeled break with a trailing space split across lines", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes the label before the line end; the
+  // bc_label line-end reset must still apply. (Review finding on
+  // #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'outer: while (x) { foo()\nbreak outer \n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a division after a class expression with a computed heritage expression leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // var C = class ... {} is a class expression, a value: the bracket
+  // depth guard must not reclassify its body, so the / is division and
+  // the trailing // comment is dropped. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var C = class extends bases[{}] {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a function declaration used as an if body", () => {
+  const root = makeRepoCopy();
+  // A function declaration as the body of an if is in statement
+  // position after the control header's ), so its closing } is
+  // statement position and the / after it opens a regex, not
+  // division. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a generator declaration used as an if body", () => {
+  const root = makeRepoCopy();
+  // Same statement position through the generator `*` site: a
+  // generator declaration as an if body is a declaration, so the
+  // / after its closing } opens a regex. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) function* f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a class declaration used as an if body", () => {
+  const root = makeRepoCopy();
+  // A class declaration as the body of an if is in statement
+  // position after the control header's ), so its closing } is
+  // statement position and the / after it opens a regex. (Review
+  // finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) class C {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a var() inside a regex literal is pattern text, not a token use", () => {
+  const root = makeRepoCopy();
+  // Regex interiors are blanked for the token scan: a var(--ms-...)
+  // inside a regex pattern is not a CSS use, wherever the regex
+  // appears. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    '/[//]var(--ms-no-such-token)/; var r = /var(--ms-no-such-token)/;\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a labeled function declaration", () => {
+  const root = makeRepoCopy();
+  // A labeled function declaration is in statement position after
+  // the label colon, so its closing } is statement position and the
+  // / after it opens a regex, not division. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'label: function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a labeled async function declaration", () => {
+  const root = makeRepoCopy();
+  // Same statement position through `async`: the label colon still
+  // marks the following function as a declaration. (Review finding
+  // on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'label: async function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a labeled class declaration", () => {
+  const root = makeRepoCopy();
+  // A labeled class declaration is in statement position after the
+  // label colon, so its closing } is statement position and the /
+  // after it opens a regex, not division. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'label: class C {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a function expression as a ternary branch is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // A ternary colon is not a label colon: the function after it is
+  // an expression, so the / after its } is division and the trailing
+  // // comment is still dropped. (Guard for the label-colon fix.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var y = cond ? a : function() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a function expression as an object value is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // An object colon is not a label colon: the function after it is
+  // an expression, so the / after the object } is division and the
+  // trailing // comment is still dropped. (Guard for the label-colon
+  // fix.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var o = { a: function() {} } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a function expression after a brace-ending ternary branch is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // The colon after {} in a ternary is not a label colon: the
+  // closing } is a value, not a block, so the function after the
+  // colon is an expression and the / after it is division. (Review
+  // of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var y = cond ? {} : function() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a function expression after a function-ending ternary branch is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // Same guard through a function-expression first branch: its
+  // closing } is a value, so the colon is a ternary colon, not a
+  // label. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var y = cond ? function() {} : function() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a labeled function declaration following a block", () => {
+  const root = makeRepoCopy();
+  // A label after a block-closing } is in statement position: the
+  // } closed a block, so the following function is a declaration
+  // and the / after its closing } opens a regex. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) {} label: function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
