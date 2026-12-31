@@ -2289,6 +2289,152 @@ t("fails when an undefined token follows a regex after a class declaration with 
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
 
+t("fails when an undefined token follows a regex as class heritage", () => {
+  const root = makeRepoCopy();
+  // `extends` takes an expression, so a / after it opens a regex:
+  // the // inside /[//]/ is regex text, not a line comment, so the
+  // var() after it is real code and must be scanned.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends /[//]/.constructor {} ; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex as class heritage split across lines", () => {
+  const root = makeRepoCopy();
+  // The heritage expression may start on the next line: `extends`
+  // must survive the line end as a regex-opener keyword.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends\n/[//]/.constructor {} ; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a property named extends is divided", () => {
+  const root = makeRepoCopy();
+  // obj.extends is a property name, not the heritage keyword: the /
+  // is division and the trailing // comment must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var n = obj.extends / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex as class heritage glued to a comment", () => {
+  const root = makeRepoCopy();
+  // A comment is a token boundary: class X/*c*/extends must not
+  // merge the name and the heritage keyword into one word.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X/*c*/extends /[//]/.constructor {} ; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex as class heritage after a comment before the class name", () => {
+  const root = makeRepoCopy();
+  // class/*c*/X must flush `class` as a word, not merge it with
+  // the class name, so the heritage extends is recognised.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class/*c*/X extends /[//]/.constructor {} ; el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a bare extends identifier is divided", () => {
+  const root = makeRepoCopy();
+  // `extends` is a contextual keyword, not a reserved word: as a
+  // plain identifier it is a value, so the / is division and the
+  // trailing // comment must be dropped. Only a heritage extends
+  // (while a class is pending) opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var extends = 10; var n = extends / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after the outer class body following a heritage function", () => {
+  const root = makeRepoCopy();
+  // The heritage function body is not the class body: the outer
+  // class body that follows it is a declaration body, so its
+  // closing } is statement position and the / opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends function() {} {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when a bare extends inside a heritage call is divided and a later regex follows", () => {
+  const root = makeRepoCopy();
+  // The inner extends is an identifier argument, not heritage:
+  // its / is division, and the /[//]/ after the class body opens
+  // a regex, so the var() after it is real code.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends factory(extends / 2) {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when a bare extends inside a heritage function body is divided and a later regex follows", () => {
+  const root = makeRepoCopy();
+  // The extends inside the heritage function body is an
+  // identifier, not heritage: its / is division, and the
+  // /[//]/ after the outer class body opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends function() { return extends / 2; } {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a heritage function expression is divided", () => {
+  const root = makeRepoCopy();
+  // The function body is not the pending class body: its closing }
+  // is a value, so the / is division and the trailing // comment
+  // must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends function() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a heritage class expression is divided", () => {
+  const root = makeRepoCopy();
+  // A class after `extends` is a class expression, a value: the /
+  // is division and the trailing // comment must be dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'class X extends class {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
 t("passes when a class expression with a heritage call is divided", () => {
   const root = makeRepoCopy();
   // var C = class ... {} is a class expression, a value: the / is

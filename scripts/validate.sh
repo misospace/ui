@@ -731,7 +731,11 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # the previous significant character is an operator/opener
 # `([{,;:=!&|?~^<>+-*/%`, or when the previous identifier word is a
 # keyword that takes an expression (return, throw, typeof, case, delete,
-# void, in, of, instanceof, new, yield, await, else, do, default);
+# void, in, of, instanceof, new, yield, await, else, do, default;
+# `extends` counts only while a class is pending (class_pending),
+# since it is a contextual keyword: class heritage is an expression,
+# so a / after a heritage extends opens a regex, but a bare
+# `extends` identifier divided by / stays division);
 # prev_sig and prev_word track those across lines, except return,
 # throw, and yield, which forbid a newline before the operand: at
 # a line end a genuine keyword is cleared and prev_sig resets to
@@ -802,7 +806,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # class_decl uses the same statement-position test, plus label_colon.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -814,6 +818,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   prev_sig = ""
   prev_word = ""
   prev_prev_word = ""
+  prev_prev_prev_word = ""
   cur_word = ""
   word_dot = 0
   dot_pending = 0
@@ -1016,7 +1021,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_prev_word = ""
         sstart = i
         line = substr(line, 2)
-      } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && index(" return throw typeof case delete void in of instanceof new yield await else do default ", " " eff " ") > 0) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0 || prev_sig == "..." || (prev_sig == ")" && prev_control_close) || (prev_sig == "}" && prev_close == "block"))))) {
+      } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && (index(" return throw typeof case delete void in of instanceof new yield await else do default ", " " eff " ") > 0 || (eff == "extends" && class_pending && ((cur_word != "" && (prev_word == "class" || prev_prev_word == "class")) || (cur_word == "" && (prev_prev_word == "class" || (prev_prev_word != "" && prev_prev_prev_word == "class"))))))) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0 || prev_sig == "..." || (prev_sig == ")" && prev_control_close) || (prev_sig == "}" && prev_close == "block"))))) {
         # A / where a regex can start, and not // or /* (the guard
         # falls through to the comment branches), opens a regex literal.
         # A ) closing a control header (if/while/for/switch/catch/with)
@@ -1047,7 +1052,36 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         # executable code on the following lines.
         line = ""
       } else if (substr(line, 1, 2) == "/*") {
-        # A /* outside a string and a comment opens a comment.
+        # A /* outside a string and a comment opens a comment. Flush
+        # a word in progress first, as whitespace does: a comment
+        # is a token boundary, so class X/*c*/extends must not merge
+        # the name and the heritage keyword into one word.
+        if (cur_word != "") {
+          if (cur_word == "function") {
+            func_kw = 1
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
+          }
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          if (cur_word == "class" && !word_dot) {
+            if (class_pending) {
+              cdepth++
+              cstack[cdepth] = class_decl
+              cstack_pdepth[cdepth] = class_pdepth
+              cstack_brdepth[cdepth] = class_brdepth
+            }
+            class_pending = 1
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
+            class_pdepth = pdepth
+            class_brdepth = brdepth
+          }
+          case_colon = 0
+          prev_prev_prev_word = prev_prev_word
+          prev_prev_word = prev_word
+          prev_word = cur_word
+          cur_word = ""
+        }
+        prev_adj = ""
+        dot_run = 0
         line = substr(line, 3)
         in_c = 1
         cstart = i
@@ -1075,7 +1109,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if (cur_word != "") {
             if (cur_word == "function") {
               func_kw = 1
-              func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+              func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
             }
             if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
             if (cur_word == "class" && !word_dot) {
@@ -1086,11 +1120,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
                 cstack_brdepth[cdepth] = class_brdepth
               }
               class_pending = 1
-              class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
+              class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
               class_pdepth = pdepth
               class_brdepth = brdepth
             }
             case_colon = 0
+            prev_prev_prev_word = prev_prev_word
             prev_prev_word = prev_word
             prev_word = cur_word
             cur_word = ""
@@ -1109,7 +1144,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           eff = (cur_word != "" ? cur_word : prev_word)
           if (eff == "function") {
             func_kw = 1
-            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
           }
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           if (cur_word == "class" && !word_dot) {
@@ -1120,7 +1155,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               cstack_brdepth[cdepth] = class_brdepth
             }
             class_pending = 1
-            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
             class_pdepth = pdepth
             class_brdepth = brdepth
           }
@@ -1163,7 +1198,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # a computed member expression (class X extends bases[{}] {},
           # where [ and ] do not move pdepth) does not consume the outer
           # pending class.
-          if (class_pending && pdepth == class_pdepth && brdepth == class_brdepth) {
+          if (class_pending && !(prev_sig == ")" && (last_paren_kind == "funcdecl" || last_paren_kind == "funcexpr")) && pdepth == class_pdepth && brdepth == class_brdepth) {
             bstack[bdepth] = class_decl ? "block" : "object"
             class_pending = 0
             if (cdepth > 0) {
@@ -1241,7 +1276,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           colon_prev_close = prev_brace_close
           if (cur_word == "function") {
             func_kw = 1
-            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
           }
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           if (cur_word == "class" && !word_dot) {
@@ -1252,7 +1287,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               cstack_brdepth[cdepth] = class_brdepth
             }
             class_pending = 1
-            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
             class_pdepth = pdepth
             class_brdepth = brdepth
           }
@@ -1352,7 +1387,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     if (cur_word != "") {
       if (cur_word == "function") {
         func_kw = 1
-        func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+        func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
       }
       if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
       if (cur_word == "class" && !word_dot) {
@@ -1363,11 +1398,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           cstack_brdepth[cdepth] = class_brdepth
         }
         class_pending = 1
-        class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
+        class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
         class_pdepth = pdepth
         class_brdepth = brdepth
       }
       case_colon = 0
+      prev_prev_prev_word = prev_prev_word
       prev_prev_word = prev_word
       prev_word = cur_word
       cur_word = ""
