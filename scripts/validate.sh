@@ -605,15 +605,16 @@ function find_raw_close(text, from, name,   low, k, pos, sb, bc) {
 # xmp, iframe, noembed, noframes, noscript, plaintext) is copied as-is, so a
 # "<!--" in style content — a CDO token the CSS parser ignores, not a comment
 # — cannot eat the rules that follow it before check 6 scans them.
-function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j, nl, cstart, raw, tagname, name_done, rtpos, gt, seglen, tl) {
+function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, cstart, raw, tagname, name_done, st, rtpos, gt, seglen, tl, endtag) {
   out = ""
   n = length(html)
   i = 1
   in_tag = 0
-  in_q = ""
   raw = ""
   tagname = ""
   name_done = 0
+  st = 0
+  endtag = 0
   while (i <= n) {
     c = substr(html, i, 1)
     if (raw != "") {
@@ -649,47 +650,97 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
     }
     if (in_tag) {
       # Inside a tag, in two regions. The name region runs to the first
-      # whitespace or "/" — the tokenizer's tag name state appends every
+      # whitespace, "/", or ">" — the tokenizer's tag name state appends every
       # other character to the name, quotes included — so "<link.foo" and
       # "<script"foo"" are single names, not a link or a script: the raw-text
       # check at the tag's ">" must see the full name, or it would switch
       # into raw-text mode for an element the browser does not treat as raw
       # text and leave a <!-- --> inside its content unstripped for the
-      # walker. The attribute region is where quotes matter: a quoted
-      # attribute value runs to its matching quote (HTML has no backslash
-      # escapes in attribute values), so a "<!--" inside it is just text. A
-      # ">" outside quotes ends the tag. The tag name is captured so a
+      # walker. A leading "/" after "<" is an end tag, not part of the name:
+      # it is consumed when the tag opens (below), so "</div"foo"" is one
+      # end tag named div"foo", not a name ended by the slash, and an end
+      # tag never opens raw-text mode (see the ">" branch below). The attribute
+      # region uses the tokenizer's attribute-position state machine, the
+      # same one the main walk's end-tag and start-tag parsers use: states
+      # 0 before a name, 1 in a name, 2 after a name, 3 before a value,
+      # 4 in a "..." value, 5 in a '...' value, 6 in an unquoted value,
+      # 7 after a quoted value. A quote opens a quoted value only in state
+      # 3 (before a value, i.e. only after "=" in attribute position); a
+      # quote in a name or an unquoted value is an ordinary character, so
+      # a stray quote cannot desync the pre-pass and leave a comment
+      # unstripped. "=" in state 0 starts a name (state 1), "=" in states
+      # 1 or 2 moves to state 3. A matching quote in state 4 or 5 moves to
+      # state 7; in state 7 a non-whitespace, non-"/" character reconsumes
+      # as a new name. A ">" outside states 4 and 5 ends the tag, in state
+      # 3 too (a missing value). A quoted attribute value runs to its
+      # matching quote (HTML has no backslash escapes in attribute values),
+      # so a "<!--" inside it is just text. The tag name is captured so a
       # raw-text element (script/textarea/title) switches the pre-pass into
-      # raw-text mode at its start tag.
-      if (in_q != "") {
-        if (c == in_q) in_q = ""
-        out = out c
-        i++
-      } else if (name_done && (c == "\"" || c == "'")) {
-        in_q = c
-        out = out c
-        i++
-      } else if (c == ">") {
+      # raw-text mode at its start tag — never at its end tag.
+      if (c == ">" && st != 4 && st != 5) {
         in_tag = 0
         out = out c
         i++
         # Every raw-text element: its content is text to the HTML tokenizer,
         # never markup — not even a comment. <plaintext> joins the set but has
-        # no close tag; the raw branch above copies it to the end.
-        tl = tolower(tagname)
-        if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
-          raw = tl
+        # no close tag; the raw branch above copies it to the end. Only a
+        # start tag opens it: a stray </style> before a comment must not
+        # copy the comment (and any fake asset tags in it) through the end
+        # of the page looking for a </style> that never comes.
+        if (!endtag) {
+          tl = tolower(tagname)
+          if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
+            raw = tl
+        }
       } else if (!name_done) {
         if (c ~ /[[:space:]]/ || c == "/") {
           name_done = 1
-          out = out c
-          i++
+          st = 0
         } else {
           tagname = tagname c
-          out = out c
-          i++
         }
+        out = out c
+        i++
+      } else if (st == 4) {
+        if (c == "\"") st = 7
+        out = out c
+        i++
+      } else if (st == 5) {
+        if (c == "'") st = 7
+        out = out c
+        i++
+      } else if (st == 6) {
+        if (c ~ /[[:space:]]/) st = 0
+        out = out c
+        i++
+      } else if (st == 3) {
+        if (c ~ /[[:space:]]/) { }
+        else if (c == "\"") st = 4
+        else if (c == "'") st = 5
+        else st = 6
+        out = out c
+        i++
+      } else if (st == 2) {
+        if (c ~ /[[:space:]]/) { }
+        else if (c == "/") st = 0
+        else if (c == "=") st = 3
+        else st = 1
+        out = out c
+        i++
+      } else if (st == 1) {
+        if (c ~ /[[:space:]]/) st = 2
+        else if (c == "/") st = 0
+        else if (c == "=") st = 3
+        out = out c
+        i++
+      } else if (st == 7) {
+        if (c ~ /[[:space:]]/) st = 0
+        else if (c == "/") st = 0
+        else st = 1
+        out = out c
+        i++
       } else {
+        if (c !~ /[[:space:]]/ && c != "/") st = 1
         out = out c
         i++
       }
@@ -709,12 +760,21 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
       out = out nl
       i += seg + 2
     } else if (c == "<" && (substr(html, i + 1, 1) ~ /[A-Za-z]/ || substr(html, i + 1, 1) == "!" || (substr(html, i + 1, 1) == "/" && substr(html, i + 2, 1) ~ /[A-Za-z]/))) {
-      # A tag opens: <name, </name, or <!doctype / <!other.
+      # A tag opens: <name, </name, or <!doctype / <!other. A leading "/"
+      # marks an end tag and is not part of the name, so it is consumed
+      # here before the name capture starts.
       in_tag = 1
       tagname = ""
       name_done = 0
+      st = 0
+      endtag = 0
       out = out c
       i++
+      if (substr(html, i, 1) == "/") {
+        endtag = 1
+        out = out "/"
+        i++
+      }
     } else {
       # Text, or a "<" that does not open a tag.
       out = out c
@@ -1910,21 +1970,34 @@ BEGIN {
         k++
       }
       # Tokenizer states for the attributes after the end-tag name:
-      # 0 before an attribute name, 1 in a name, 2 after a name (the only
-      # place "=" opens a value), 3 before a value, 4 in a "..." value,
-      # 5 in a '...' value, 6 in an unquoted value. "=" in state 0 is a
-      # missing-attribute-name parse error that starts a name, so a quote
-      # met there is an ordinary name character and the tag closes at the
-      # first ">" — </div ="a> is one end tag, and the markup after it is
-      # real. A quote in state 1 or 6 is a name or value character too.
+      # 0 before an attribute name, 1 in a name, 2 after a name, 3 before
+      # a value, 4 in a "..." value, 5 in a '...' value, 6 in an unquoted
+      # value, 7 after a quoted value. A quote opens a quoted value only
+      # in state 3 (before a value); a quote in state 1 or 6 is a name or
+      # value character too. "=" in states 1 or 2 moves to state 3; "=" in
+      # state 0 is a parse error that starts a new attribute named "=" and
+      # switches to the attribute-name state (HTML Standard 13.2.5.32-35:
+      # before-attribute-name, attribute-name, after-attribute-name,
+      # before-attribute-value), so it moves to state 1, not state 2.
+      # That distinction is load-bearing for `</div = ="a>`: the first "="
+      # starts a name, whitespace moves to after-name, the second "=" then
+      # moves to before-value and the quote opens a "..." value that
+      # swallows the following markup until its closing quote. Mapping
+      # state 0 "=" to state 2 skipped the in-name step and closed the tag
+      # at the first ">". A quote met in the first "=" name is a name
+      # character, so </div ="a> is one end tag and the markup after it is
+      # real. A matching quote in state 4 or 5 moves to state 7: a
+      # non-whitespace, non-"/" character there reconsumes as a new name,
+      # so an "=" after a quoted value starts a name rather than opening
+      # another value.
       st = 0
       closed = 0
       while (k <= n) {
         c2 = substr(html, k, 1)
         if (st == 4) {
-          if (c2 == "\"") st = 2
+          if (c2 == "\"") st = 7
         } else if (st == 5) {
-          if (c2 == "'") st = 2
+          if (c2 == "'") st = 7
         } else if (st == 6) {
           if (c2 ~ /[[:space:]]/) st = 0
           else if (c2 == ">") { closed = 1; k++; break }
@@ -1935,7 +2008,7 @@ BEGIN {
           else if (c2 == ">") { closed = 1; k++; break }
           else st = 6
         } else if (st == 2) {
-          if (c2 ~ /[[:space:]]/) st = 0
+          if (c2 ~ /[[:space:]]/) { }
           else if (c2 == "/") st = 0
           else if (c2 == "=") st = 3
           else if (c2 == ">") { closed = 1; k++; break }
@@ -1945,10 +2018,15 @@ BEGIN {
           else if (c2 == "/") st = 0
           else if (c2 == "=") st = 3
           else if (c2 == ">") { closed = 1; k++; break }
+        } else if (st == 7) {
+          if (c2 ~ /[[:space:]]/) st = 0
+          else if (c2 == "/") st = 0
+          else if (c2 == ">") { closed = 1; k++; break }
+          else st = 1
         } else {
           if (c2 ~ /[[:space:]]/) { }
           else if (c2 == "/") { }
-          else if (c2 == "=") st = 2
+          else if (c2 == "=") st = 1
           else if (c2 == ">") { closed = 1; k++; break }
           else st = 1
         }
@@ -1980,26 +2058,60 @@ BEGIN {
       j++
     }
     # The tag region (what parse_attrs sees) starts here, after the name;
-    # attribute positions are relative to it.
+    # attribute positions are relative to it. It is collected verbatim
+    # (the terminating ">" itself is not appended, as before) through the
+    # same attribute-position state machine as the pre-pass and the end-tag
+    # walker above: 0 before a name, 1 in a name, 2 after a name, 3 before
+    # a value, 4 in a "..." value, 5 in a '...' value, 6 in an unquoted
+    # value, 7 after a quoted value. A quote opens a quoted value only in
+    # state 3, so a quote in a name or an unquoted value — including one
+    # after a second "=" inside that value, as in data-x=foo=bar"baz —
+    # cannot open a phantom value and swallow the markup after the tag.
+    # "=" in state 0 starts a name; "=" in states 1 or 2 moves to state 3.
+    # A ">" outside states 4 and 5 ends the tag, in state 3 too; only a
+    # quoted state skips ">" as a terminator.
     tagbase = j
     tag = ""
-    eq = 0
+    st = 0
     terminated = 0
     while (j <= n) {
       c = substr(html, j, 1)
-      if ((c == "\"" || c == "'") && eq) {
+      if (st == 4) {
         tag = tag c
         j++
-        while (j <= n) {
-          tag = tag substr(html, j, 1)
-          if (substr(html, j, 1) == c) { j++; break }
-          j++
-        }
+        if (c == "\"") st = 7
         continue
       }
-      if (c == "=") eq = 1
-      else if (c !~ /[[:space:]]/) eq = 0
+      if (st == 5) {
+        tag = tag c
+        j++
+        if (c == "'") st = 7
+        continue
+      }
       if (c == ">") { terminated = 1; j++; break }
+      if (st == 6) {
+        if (c ~ /[[:space:]]/) st = 0
+      } else if (st == 3) {
+        if (c ~ /[[:space:]]/) { }
+        else if (c == "\"") st = 4
+        else if (c == "'") st = 5
+        else st = 6
+      } else if (st == 2) {
+        if (c ~ /[[:space:]]/) { }
+        else if (c == "/") st = 0
+        else if (c == "=") st = 3
+        else st = 1
+      } else if (st == 1) {
+        if (c ~ /[[:space:]]/) st = 2
+        else if (c == "/") st = 0
+        else if (c == "=") st = 3
+      } else if (st == 7) {
+        if (c ~ /[[:space:]]/) st = 0
+        else if (c == "/") st = 0
+        else st = 1
+      } else {
+        if (c !~ /[[:space:]]/ && c != "/") st = 1
+      }
       tag = tag c
       j++
     }
