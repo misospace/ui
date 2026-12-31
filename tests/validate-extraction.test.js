@@ -2834,3 +2834,113 @@ t("passes when a var() inside a regex literal is pattern text, not a token use",
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
 });
+
+t("fails when an undefined token follows a regex after a labeled function declaration", () => {
+  const root = makeRepoCopy();
+  // A labeled function declaration is in statement position after
+  // the label colon, so its closing } is statement position and the
+  // / after it opens a regex, not division. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'label: function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a labeled async function declaration", () => {
+  const root = makeRepoCopy();
+  // Same statement position through `async`: the label colon still
+  // marks the following function as a declaration. (Review finding
+  // on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'label: async function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a labeled class declaration", () => {
+  const root = makeRepoCopy();
+  // A labeled class declaration is in statement position after the
+  // label colon, so its closing } is statement position and the /
+  // after it opens a regex, not division. (Review finding on #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'label: class C {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a function expression as a ternary branch is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // A ternary colon is not a label colon: the function after it is
+  // an expression, so the / after its } is division and the trailing
+  // // comment is still dropped. (Guard for the label-colon fix.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var y = cond ? a : function() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a function expression as an object value is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // An object colon is not a label colon: the function after it is
+  // an expression, so the / after the object } is division and the
+  // trailing // comment is still dropped. (Guard for the label-colon
+  // fix.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var o = { a: function() {} } / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a function expression after a brace-ending ternary branch is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // The colon after {} in a ternary is not a label colon: the
+  // closing } is a value, not a block, so the function after the
+  // colon is an expression and the / after it is division. (Review
+  // of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var y = cond ? {} : function() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a function expression after a function-ending ternary branch is divided and a trailing // comment follows", () => {
+  const root = makeRepoCopy();
+  // Same guard through a function-expression first branch: its
+  // closing } is a value, so the colon is a ternary colon, not a
+  // label. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var y = cond ? function() {} : function() {} / 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a labeled function declaration following a block", () => {
+  const root = makeRepoCopy();
+  // A label after a block-closing } is in statement position: the
+  // } closed a block, so the following function is a declaration
+  // and the / after its closing } opens a regex. (Review of #63.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'if (ready) {} label: function f() {} /[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
