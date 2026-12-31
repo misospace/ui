@@ -2944,3 +2944,167 @@ t("fails when an undefined token follows a regex after a labeled function declar
   assert.equal(status, 1, output);
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
+
+t("fails when an undefined token follows a regex after a var declaration split across lines", () => {
+  const root = makeRepoCopy();
+  // A / cannot continue a var declarator, so ASI ends the
+  // declaration at the line boundary and the / on the next line
+  // opens a regex: the // inside /[//]/ is regex text, not a
+  // line comment, and the var() after it is real code. The
+  // line-end lookahead clears the declarator only because the
+  // next line does not continue it. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration split across lines with a trailing space", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes the declarator before the line end;
+  // the declarator lookahead must still apply. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x \n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a let declaration split across lines", () => {
+  const root = makeRepoCopy();
+  // Same line-end ASI class as var: a / cannot continue a let
+  // declarator, so the next line starts at statement position
+  // and /[//]/ is a regex. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a let declaration split across lines with a trailing space", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes the declarator before the line end;
+  // the declarator lookahead must still apply. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x \n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a const declaration split across lines", () => {
+  const root = makeRepoCopy();
+  // Same line-end ASI class as var and let: a / cannot continue
+  // a const declarator, so the next line starts at statement
+  // position and /[//]/ is a regex. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'const x\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a const declaration split across lines with a trailing space", () => {
+  const root = makeRepoCopy();
+  // A trailing space flushes the declarator before the line end;
+  // the declarator lookahead must still apply. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'const x \n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a var declaration continued by an initializer on the next line leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // Sanity: an initializer on the next line still scans as a
+  // declaration and the trailing // comment is dropped.
+  // (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x\n= 5; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a var declaration continued by a next declarator on the next line leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // Sanity: a second declarator on the next line still scans
+  // as a declaration and the trailing // comment is dropped.
+  // (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x\n, y = 5; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a multi-declarator var declaration split across lines", () => {
+  const root = makeRepoCopy();
+  // The second declarator y is a bare declarator too, so ASI
+  // ends the declaration at the line boundary and /[//]/ is a
+  // regex, not division. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a multi-declarator let declaration split across lines", () => {
+  const root = makeRepoCopy();
+  // Same as the var case: a comma declarator ends at the line
+  // boundary by ASI and the next line's / opens a regex.
+  // (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a multi-declarator const declaration split across lines", () => {
+  const root = makeRepoCopy();
+  // Same as the var and let cases for const. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'const x, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a division after a plain identifier split across lines leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy();
+  // A plain identifier is a value, not a declarator: the /
+  // on the next line is division continuing the expression,
+  // not a regex, and the trailing // comment is dropped.
+  // (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'x\n/ 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
