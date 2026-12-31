@@ -514,6 +514,24 @@ fi
 if [ -z "$design_files" ]; then
   fail "no files found under design/"
 fi
+# Reject any entry the scan would block on or read as empty before it opens
+# one: opening a FIFO (or a device/socket) for read blocks until a writer
+# appears, so the awk getline scan below would hang instead of failing, and
+# a device such as /dev/null would read as empty without a verdict. -f
+# follows symlinks, so a symlink to a regular file passes; a dangling
+# symlink or one to a directory also passes and still reaches the scan's
+# DESIGN_UNREC verdict (its read fails). A symlink to anything else —
+# a FIFO, device, or socket — is rejected like the target itself.
+while IFS= read -r entry; do
+  if [ -n "$entry" ] && [ ! -f "$entry" ]; then
+    if [ -L "$entry" ] && { [ ! -e "$entry" ] || [ -d "$entry" ]; }; then
+      continue
+    fi
+    fail "design/ entry is neither a regular file nor a readable symlink: $entry"
+  fi
+done <<EOF
+$design_files
+EOF
 if ! scan="$(MS_UI_DESIGN_FILES="$design_files" awk -v tokens=design/tokens.css -v page=reference/index.html -f - <<'AWK'
 function line_of(text, pos,   c, k) {
   k = 1
