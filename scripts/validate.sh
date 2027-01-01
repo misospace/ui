@@ -514,6 +514,24 @@ fi
 if [ -z "$design_files" ]; then
   fail "no files found under design/"
 fi
+# Reject any entry the scan would block on or read as empty before it opens
+# one: opening a FIFO (or a device/socket) for read blocks until a writer
+# appears, so the awk getline scan below would hang instead of failing, and
+# a device such as /dev/null would read as empty without a verdict. -f
+# follows symlinks, so a symlink to a regular file passes; a dangling
+# symlink or one to a directory also passes and still reaches the scan's
+# DESIGN_UNREC verdict (its read fails). A symlink to anything else —
+# a FIFO, device, or socket — is rejected like the target itself.
+while IFS= read -r entry; do
+  if [ -n "$entry" ] && [ ! -f "$entry" ]; then
+    if [ -L "$entry" ] && { [ ! -e "$entry" ] || [ -d "$entry" ]; }; then
+      continue
+    fi
+    fail "design/ entry is neither a regular file nor a readable symlink: $entry"
+  fi
+done <<EOF
+$design_files
+EOF
 if ! scan="$(MS_UI_DESIGN_FILES="$design_files" awk -v tokens=design/tokens.css -v page=reference/index.html -f - <<'AWK'
 function line_of(text, pos,   c, k) {
   k = 1
@@ -587,15 +605,16 @@ function find_raw_close(text, from, name,   low, k, pos, sb, bc) {
 # xmp, iframe, noembed, noframes, noscript, plaintext) is copied as-is, so a
 # "<!--" in style content — a CDO token the CSS parser ignores, not a comment
 # — cannot eat the rules that follow it before check 6 scans them.
-function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j, nl, cstart, raw, tagname, name_done, rtpos, gt, seglen, tl) {
+function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, cstart, raw, tagname, name_done, st, rtpos, gt, seglen, tl, endtag) {
   out = ""
   n = length(html)
   i = 1
   in_tag = 0
-  in_q = ""
   raw = ""
   tagname = ""
   name_done = 0
+  st = 0
+  endtag = 0
   while (i <= n) {
     c = substr(html, i, 1)
     if (raw != "") {
@@ -631,47 +650,97 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
     }
     if (in_tag) {
       # Inside a tag, in two regions. The name region runs to the first
-      # whitespace or "/" — the tokenizer's tag name state appends every
+      # whitespace, "/", or ">" — the tokenizer's tag name state appends every
       # other character to the name, quotes included — so "<link.foo" and
       # "<script"foo"" are single names, not a link or a script: the raw-text
       # check at the tag's ">" must see the full name, or it would switch
       # into raw-text mode for an element the browser does not treat as raw
       # text and leave a <!-- --> inside its content unstripped for the
-      # walker. The attribute region is where quotes matter: a quoted
-      # attribute value runs to its matching quote (HTML has no backslash
-      # escapes in attribute values), so a "<!--" inside it is just text. A
-      # ">" outside quotes ends the tag. The tag name is captured so a
+      # walker. A leading "/" after "<" is an end tag, not part of the name:
+      # it is consumed when the tag opens (below), so "</div"foo"" is one
+      # end tag named div"foo", not a name ended by the slash, and an end
+      # tag never opens raw-text mode (see the ">" branch below). The attribute
+      # region uses the tokenizer's attribute-position state machine, the
+      # same one the main walk's end-tag and start-tag parsers use: states
+      # 0 before a name, 1 in a name, 2 after a name, 3 before a value,
+      # 4 in a "..." value, 5 in a '...' value, 6 in an unquoted value,
+      # 7 after a quoted value. A quote opens a quoted value only in state
+      # 3 (before a value, i.e. only after "=" in attribute position); a
+      # quote in a name or an unquoted value is an ordinary character, so
+      # a stray quote cannot desync the pre-pass and leave a comment
+      # unstripped. "=" in state 0 starts a name (state 1), "=" in states
+      # 1 or 2 moves to state 3. A matching quote in state 4 or 5 moves to
+      # state 7; in state 7 a non-whitespace, non-"/" character reconsumes
+      # as a new name. A ">" outside states 4 and 5 ends the tag, in state
+      # 3 too (a missing value). A quoted attribute value runs to its
+      # matching quote (HTML has no backslash escapes in attribute values),
+      # so a "<!--" inside it is just text. The tag name is captured so a
       # raw-text element (script/textarea/title) switches the pre-pass into
-      # raw-text mode at its start tag.
-      if (in_q != "") {
-        if (c == in_q) in_q = ""
-        out = out c
-        i++
-      } else if (name_done && (c == "\"" || c == "'")) {
-        in_q = c
-        out = out c
-        i++
-      } else if (c == ">") {
+      # raw-text mode at its start tag — never at its end tag.
+      if (c == ">" && st != 4 && st != 5) {
         in_tag = 0
         out = out c
         i++
         # Every raw-text element: its content is text to the HTML tokenizer,
         # never markup — not even a comment. <plaintext> joins the set but has
-        # no close tag; the raw branch above copies it to the end.
-        tl = tolower(tagname)
-        if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
-          raw = tl
+        # no close tag; the raw branch above copies it to the end. Only a
+        # start tag opens it: a stray </style> before a comment must not
+        # copy the comment (and any fake asset tags in it) through the end
+        # of the page looking for a </style> that never comes.
+        if (!endtag) {
+          tl = tolower(tagname)
+          if (index(" script textarea title style xmp iframe noembed noframes noscript plaintext ", " " tl " ") > 0)
+            raw = tl
+        }
       } else if (!name_done) {
         if (c ~ /[[:space:]]/ || c == "/") {
           name_done = 1
-          out = out c
-          i++
+          st = 0
         } else {
           tagname = tagname c
-          out = out c
-          i++
         }
+        out = out c
+        i++
+      } else if (st == 4) {
+        if (c == "\"") st = 7
+        out = out c
+        i++
+      } else if (st == 5) {
+        if (c == "'") st = 7
+        out = out c
+        i++
+      } else if (st == 6) {
+        if (c ~ /[[:space:]]/) st = 0
+        out = out c
+        i++
+      } else if (st == 3) {
+        if (c ~ /[[:space:]]/) { }
+        else if (c == "\"") st = 4
+        else if (c == "'") st = 5
+        else st = 6
+        out = out c
+        i++
+      } else if (st == 2) {
+        if (c ~ /[[:space:]]/) { }
+        else if (c == "/") st = 0
+        else if (c == "=") st = 3
+        else st = 1
+        out = out c
+        i++
+      } else if (st == 1) {
+        if (c ~ /[[:space:]]/) st = 2
+        else if (c == "/") st = 0
+        else if (c == "=") st = 3
+        out = out c
+        i++
+      } else if (st == 7) {
+        if (c ~ /[[:space:]]/) st = 0
+        else if (c == "/") st = 0
+        else st = 1
+        out = out c
+        i++
       } else {
+        if (c !~ /[[:space:]]/ && c != "/") st = 1
         out = out c
         i++
       }
@@ -691,12 +760,21 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
       out = out nl
       i += seg + 2
     } else if (c == "<" && (substr(html, i + 1, 1) ~ /[A-Za-z]/ || substr(html, i + 1, 1) == "!" || (substr(html, i + 1, 1) == "/" && substr(html, i + 2, 1) ~ /[A-Za-z]/))) {
-      # A tag opens: <name, </name, or <!doctype / <!other.
+      # A tag opens: <name, </name, or <!doctype / <!other. A leading "/"
+      # marks an end tag and is not part of the name, so it is consumed
+      # here before the name capture starts.
       in_tag = 1
       tagname = ""
       name_done = 0
+      st = 0
+      endtag = 0
       out = out c
       i++
+      if (substr(html, i, 1) == "/") {
+        endtag = 1
+        out = out "/"
+        i++
+      }
     } else {
       # Text, or a "<" that does not open a tag.
       out = out c
@@ -731,7 +809,11 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # the previous significant character is an operator/opener
 # `([{,;:=!&|?~^<>+-*/%`, or when the previous identifier word is a
 # keyword that takes an expression (return, throw, typeof, case, delete,
-# void, in, of, instanceof, new, yield, await, else, do, default);
+# void, in, of, instanceof, new, yield, await, else, do, default;
+# `extends` counts only while a class is pending (class_pending),
+# since it is a contextual keyword: class heritage is an expression,
+# so a / after a heritage extends opens a regex, but a bare
+# `extends` identifier divided by / stays division);
 # prev_sig and prev_word track those across lines, except return,
 # throw, and yield, which forbid a newline before the operand: at
 # a line end a genuine keyword is cleared and prev_sig resets to
@@ -804,7 +886,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, in_q, seg, span, k, j
 # class_decl uses the same statement-position test, plus label_colon.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, in_decl, decl_bare) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, in_decl, decl_bare) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -816,6 +898,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   prev_sig = ""
   prev_word = ""
   prev_prev_word = ""
+  prev_prev_prev_word = ""
   cur_word = ""
   word_dot = 0
   dot_pending = 0
@@ -1020,7 +1103,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_prev_word = ""
         sstart = i
         line = substr(line, 2)
-      } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && index(" return throw typeof case delete void in of instanceof new yield await else do default ", " " eff " ") > 0) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0 || prev_sig == "..." || (prev_sig == ")" && prev_control_close) || (prev_sig == "}" && prev_close == "block"))))) {
+      } else if (mode == "js" && c == "/" && substr(line, 2, 1) != "/" && substr(line, 2, 1) != "*" && (can = ((eff = (cur_word != "" ? cur_word : prev_word)) != "" ? (!word_dot && (index(" return throw typeof case delete void in of instanceof new yield await else do default ", " " eff " ") > 0 || (eff == "extends" && class_pending && ((cur_word != "" && (prev_word == "class" || prev_prev_word == "class")) || (cur_word == "" && (prev_prev_word == "class" || (prev_prev_word != "" && prev_prev_prev_word == "class"))))))) : (prev_sig == "" || index("([{,;:=!&|?~^<>+-*/%", prev_sig) > 0 || prev_sig == "..." || (prev_sig == ")" && prev_control_close) || (prev_sig == "}" && prev_close == "block"))))) {
         # A / where a regex can start, and not // or /* (the guard
         # falls through to the comment branches), opens a regex literal.
         # A ) closing a control header (if/while/for/switch/catch/with)
@@ -1051,7 +1134,36 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         # executable code on the following lines.
         line = ""
       } else if (substr(line, 1, 2) == "/*") {
-        # A /* outside a string and a comment opens a comment.
+        # A /* outside a string and a comment opens a comment. Flush
+        # a word in progress first, as whitespace does: a comment
+        # is a token boundary, so class X/*c*/extends must not merge
+        # the name and the heritage keyword into one word.
+        if (cur_word != "") {
+          if (cur_word == "function") {
+            func_kw = 1
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
+          }
+          if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
+          if (cur_word == "class" && !word_dot) {
+            if (class_pending) {
+              cdepth++
+              cstack[cdepth] = class_decl
+              cstack_pdepth[cdepth] = class_pdepth
+              cstack_brdepth[cdepth] = class_brdepth
+            }
+            class_pending = 1
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
+            class_pdepth = pdepth
+            class_brdepth = brdepth
+          }
+          case_colon = 0
+          prev_prev_prev_word = prev_prev_word
+          prev_prev_word = prev_word
+          prev_word = cur_word
+          cur_word = ""
+        }
+        prev_adj = ""
+        dot_run = 0
         line = substr(line, 3)
         in_c = 1
         cstart = i
@@ -1079,7 +1191,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if (cur_word != "") {
             if (cur_word == "function") {
               func_kw = 1
-              func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+              func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
             }
             if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
             if (cur_word == "class" && !word_dot) {
@@ -1090,7 +1202,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
                 cstack_brdepth[cdepth] = class_brdepth
               }
               class_pending = 1
-              class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
+              class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
               class_pdepth = pdepth
               class_brdepth = brdepth
             }
@@ -1102,6 +1214,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             # a comma in a call or object literal does not arm it.
             decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == ",")) && !word_dot) ? 1 : 0
             if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) in_decl = 1
+            prev_prev_prev_word = prev_prev_word
             prev_prev_word = prev_word
             prev_word = cur_word
             cur_word = ""
@@ -1120,7 +1233,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           eff = (cur_word != "" ? cur_word : prev_word)
           if (eff == "function") {
             func_kw = 1
-            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
           }
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           if (cur_word == "class" && !word_dot) {
@@ -1131,7 +1244,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               cstack_brdepth[cdepth] = class_brdepth
             }
             class_pending = 1
-            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
             class_pdepth = pdepth
             class_brdepth = brdepth
           }
@@ -1175,7 +1288,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # a computed member expression (class X extends bases[{}] {},
           # where [ and ] do not move pdepth) does not consume the outer
           # pending class.
-          if (class_pending && pdepth == class_pdepth && brdepth == class_brdepth) {
+          if (class_pending && !(prev_sig == ")" && (last_paren_kind == "funcdecl" || last_paren_kind == "funcexpr")) && pdepth == class_pdepth && brdepth == class_brdepth) {
             bstack[bdepth] = class_decl ? "block" : "object"
             class_pending = 0
             if (cdepth > 0) {
@@ -1257,7 +1370,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           colon_prev_close = prev_brace_close
           if (cur_word == "function") {
             func_kw = 1
-            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+            func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
           }
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           if (cur_word == "class" && !word_dot) {
@@ -1268,7 +1381,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               cstack_brdepth[cdepth] = class_brdepth
             }
             class_pending = 1
-            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
+            class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
             class_pdepth = pdepth
             class_brdepth = brdepth
           }
@@ -1369,7 +1482,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     if (cur_word != "") {
       if (cur_word == "function") {
         func_kw = 1
-        func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)
+        func_decl = ((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)
       }
       if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
       if (cur_word == "class" && !word_dot) {
@@ -1380,7 +1493,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           cstack_brdepth[cdepth] = class_brdepth
         }
         class_pending = 1
-        class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof ", " " prev_word " ") > 0)) ? 1 : 0
+        class_decl = (((prev_sig == "" || prev_sig == ";" || prev_sig == "{" || prev_sig == "}") || (prev_sig == ")" && stmt_close) || prev_word == "export" || prev_word == "default" || case_colon || label_colon) && !(prev_word != "" && index(" return throw await yield typeof delete void new case in of instanceof extends ", " " prev_word " ") > 0)) ? 1 : 0
         class_pdepth = pdepth
         class_brdepth = brdepth
       }
@@ -1390,6 +1503,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       # declarator for the line-end ASI lookahead below.
       decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == ",")) && !word_dot) ? 1 : 0
       if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) in_decl = 1
+      prev_prev_prev_word = prev_prev_word
       prev_prev_word = prev_word
       prev_word = cur_word
       cur_word = ""
@@ -1912,21 +2026,34 @@ BEGIN {
         k++
       }
       # Tokenizer states for the attributes after the end-tag name:
-      # 0 before an attribute name, 1 in a name, 2 after a name (the only
-      # place "=" opens a value), 3 before a value, 4 in a "..." value,
-      # 5 in a '...' value, 6 in an unquoted value. "=" in state 0 is a
-      # missing-attribute-name parse error that starts a name, so a quote
-      # met there is an ordinary name character and the tag closes at the
-      # first ">" — </div ="a> is one end tag, and the markup after it is
-      # real. A quote in state 1 or 6 is a name or value character too.
+      # 0 before an attribute name, 1 in a name, 2 after a name, 3 before
+      # a value, 4 in a "..." value, 5 in a '...' value, 6 in an unquoted
+      # value, 7 after a quoted value. A quote opens a quoted value only
+      # in state 3 (before a value); a quote in state 1 or 6 is a name or
+      # value character too. "=" in states 1 or 2 moves to state 3; "=" in
+      # state 0 is a parse error that starts a new attribute named "=" and
+      # switches to the attribute-name state (HTML Standard 13.2.5.32-35:
+      # before-attribute-name, attribute-name, after-attribute-name,
+      # before-attribute-value), so it moves to state 1, not state 2.
+      # That distinction is load-bearing for `</div = ="a>`: the first "="
+      # starts a name, whitespace moves to after-name, the second "=" then
+      # moves to before-value and the quote opens a "..." value that
+      # swallows the following markup until its closing quote. Mapping
+      # state 0 "=" to state 2 skipped the in-name step and closed the tag
+      # at the first ">". A quote met in the first "=" name is a name
+      # character, so </div ="a> is one end tag and the markup after it is
+      # real. A matching quote in state 4 or 5 moves to state 7: a
+      # non-whitespace, non-"/" character there reconsumes as a new name,
+      # so an "=" after a quoted value starts a name rather than opening
+      # another value.
       st = 0
       closed = 0
       while (k <= n) {
         c2 = substr(html, k, 1)
         if (st == 4) {
-          if (c2 == "\"") st = 2
+          if (c2 == "\"") st = 7
         } else if (st == 5) {
-          if (c2 == "'") st = 2
+          if (c2 == "'") st = 7
         } else if (st == 6) {
           if (c2 ~ /[[:space:]]/) st = 0
           else if (c2 == ">") { closed = 1; k++; break }
@@ -1937,7 +2064,7 @@ BEGIN {
           else if (c2 == ">") { closed = 1; k++; break }
           else st = 6
         } else if (st == 2) {
-          if (c2 ~ /[[:space:]]/) st = 0
+          if (c2 ~ /[[:space:]]/) { }
           else if (c2 == "/") st = 0
           else if (c2 == "=") st = 3
           else if (c2 == ">") { closed = 1; k++; break }
@@ -1947,10 +2074,15 @@ BEGIN {
           else if (c2 == "/") st = 0
           else if (c2 == "=") st = 3
           else if (c2 == ">") { closed = 1; k++; break }
+        } else if (st == 7) {
+          if (c2 ~ /[[:space:]]/) st = 0
+          else if (c2 == "/") st = 0
+          else if (c2 == ">") { closed = 1; k++; break }
+          else st = 1
         } else {
           if (c2 ~ /[[:space:]]/) { }
           else if (c2 == "/") { }
-          else if (c2 == "=") st = 2
+          else if (c2 == "=") st = 1
           else if (c2 == ">") { closed = 1; k++; break }
           else st = 1
         }
@@ -1982,26 +2114,60 @@ BEGIN {
       j++
     }
     # The tag region (what parse_attrs sees) starts here, after the name;
-    # attribute positions are relative to it.
+    # attribute positions are relative to it. It is collected verbatim
+    # (the terminating ">" itself is not appended, as before) through the
+    # same attribute-position state machine as the pre-pass and the end-tag
+    # walker above: 0 before a name, 1 in a name, 2 after a name, 3 before
+    # a value, 4 in a "..." value, 5 in a '...' value, 6 in an unquoted
+    # value, 7 after a quoted value. A quote opens a quoted value only in
+    # state 3, so a quote in a name or an unquoted value — including one
+    # after a second "=" inside that value, as in data-x=foo=bar"baz —
+    # cannot open a phantom value and swallow the markup after the tag.
+    # "=" in state 0 starts a name; "=" in states 1 or 2 moves to state 3.
+    # A ">" outside states 4 and 5 ends the tag, in state 3 too; only a
+    # quoted state skips ">" as a terminator.
     tagbase = j
     tag = ""
-    eq = 0
+    st = 0
     terminated = 0
     while (j <= n) {
       c = substr(html, j, 1)
-      if ((c == "\"" || c == "'") && eq) {
+      if (st == 4) {
         tag = tag c
         j++
-        while (j <= n) {
-          tag = tag substr(html, j, 1)
-          if (substr(html, j, 1) == c) { j++; break }
-          j++
-        }
+        if (c == "\"") st = 7
         continue
       }
-      if (c == "=") eq = 1
-      else if (c !~ /[[:space:]]/) eq = 0
+      if (st == 5) {
+        tag = tag c
+        j++
+        if (c == "'") st = 7
+        continue
+      }
       if (c == ">") { terminated = 1; j++; break }
+      if (st == 6) {
+        if (c ~ /[[:space:]]/) st = 0
+      } else if (st == 3) {
+        if (c ~ /[[:space:]]/) { }
+        else if (c == "\"") st = 4
+        else if (c == "'") st = 5
+        else st = 6
+      } else if (st == 2) {
+        if (c ~ /[[:space:]]/) { }
+        else if (c == "/") st = 0
+        else if (c == "=") st = 3
+        else st = 1
+      } else if (st == 1) {
+        if (c ~ /[[:space:]]/) st = 2
+        else if (c == "/") st = 0
+        else if (c == "=") st = 3
+      } else if (st == 7) {
+        if (c ~ /[[:space:]]/) st = 0
+        else if (c == "/") st = 0
+        else st = 1
+      } else {
+        if (c !~ /[[:space:]]/ && c != "/") st = 1
+      }
       tag = tag c
       j++
     }
