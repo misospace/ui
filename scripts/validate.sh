@@ -886,7 +886,7 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
 # class_decl uses the same statement-position test, plus label_colon.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, in_decl, decl_bare) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, decl_next_word, in_decl, decl_bare, decl_pdepth, decl_bdepth, decl_brdepth) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -928,6 +928,9 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   case_ternary = 0
   in_decl = 0
   decl_bare = 0
+  decl_pdepth = 0
+  decl_bdepth = 0
+  decl_brdepth = 0
   # The last real line: split() leaves an empty final element for a
   # trailing newline, which is not a line of its own.
   last = n
@@ -1208,12 +1211,15 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             }
             case_colon = 0
             # decl_bare: the flushed word is a bare declarator when
-            # it follows var/let/const, or a comma inside a
-            # declaration (var x, y). in_decl is armed by a
-            # declaration keyword and cleared by ( { } ) [ ;, so
-            # a comma in a call or object literal does not arm it.
-            decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == ",")) && !word_dot) ? 1 : 0
-            if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) in_decl = 1
+            # it follows var/let/const, or a comma at the depths
+            # recorded when in_decl was armed (var x, y). Delimiters
+            # do not clear in_decl: an initializer may contain
+            # ( { [ ... ], and its closing delimiter restores the
+            # recorded depths, so the next top-level comma arms.
+            # A comma inside an initializer is at a deeper depth
+            # and does not arm.
+            decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
+            if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) { in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth }
             prev_prev_prev_word = prev_prev_word
             prev_prev_word = prev_word
             prev_word = cur_word
@@ -1249,7 +1255,6 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             class_brdepth = brdepth
           }
           case_colon = 0
-          in_decl = 0
           pdepth++
           if (func_kw) {
             pstack[pdepth] = (func_decl ? "funcdecl" : "funcexpr")
@@ -1307,7 +1312,6 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           } else {
             bstack[bdepth] = "object"
           }
-          in_decl = 0
           cur_word = ""
           prev_word = ""
           prev_prev_word = ""
@@ -1325,13 +1329,13 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           case_colon = 0
           last_paren_kind = (pdepth > 0) ? pstack[pdepth--] : ""
+          if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) in_decl = 0
           prev_control_close = (last_paren_kind == "control") ? 1 : 0
           # Kept across following words (function/class/name) so a
           # declaration after a control header is recognised; cleared
           # by the next significant token (below).
           stmt_close = prev_control_close
           last_paren_control = prev_control_close
-          in_decl = 0
           label_colon = 0
           prev_brace_close = ""
           prev_close = ""
@@ -1346,7 +1350,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           case_colon = 0
           prev_close = (bdepth > 0 && (top = bstack[bdepth--]) == "block") ? "block" : "value"
-          in_decl = 0
+          if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) in_decl = 0
           prev_control_close = 0
           cur_word = ""
           prev_word = ""
@@ -1364,8 +1368,8 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # at the class's recorded pdepth and must not consume the pending
           # class body; the body brace is the one at the recorded bracket
           # depth as well.
-          if (c == "[") { brdepth++; in_decl = 0 }
-          else if (c == "]") brdepth--
+          if (c == "[") { brdepth++ }
+          else if (c == "]") { brdepth--; if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) in_decl = 0 }
           colon_prev_sig = prev_sig
           colon_prev_close = prev_brace_close
           if (cur_word == "function") {
@@ -1501,8 +1505,8 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       # Same decl_bare / in_decl update as the whitespace flush
       # above: a word flushed at the line end is still a bare
       # declarator for the line-end ASI lookahead below.
-      decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == ",")) && !word_dot) ? 1 : 0
-      if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) in_decl = 1
+      decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
+      if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) { in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth }
       prev_prev_prev_word = prev_prev_word
       prev_prev_word = prev_word
       prev_word = cur_word
@@ -1574,11 +1578,35 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     if (decl_asi) {
       prev_word = ""
       prev_prev_word = ""
+      in_decl = 0
+      decl_bare = 0
       if (!word_dot) {
         prev_sig = ""
         prev_control_close = 0
         last_paren_control = 0
         prev_close = ""
+      }
+    }
+    # The same ASI end for a declaration whose last token is not a
+    # bare declarator (var x = f(), var x = 5): at the recorded
+    # depths, a next line that cannot continue the initializer
+    # expression ends the declaration, so in_decl must not
+    # survive to arm a comma on the next line as a declarator
+    # (var x = f()\nfoo, bar\n/ 2 would otherwise read the /
+    # as a regex). A binary operator, ., (, [, /, or ` continues
+    # the expression, and so do the in/of/instanceof words; a
+    # plain identifier, number, or other token does not.
+    # Inside an unclosed initializer the depths differ and the
+    # line end is not a statement end.
+    if (!decl_asi && mode == "js" && i < n && in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth && (prev_word != "" || prev_sig == ")" || prev_sig == "]" || prev_sig == "}" || prev_sig ~ /[0-9]/ || prev_sig == "\"" || prev_sig == "'" || prev_sig == "`") && !(prev_word != "" && index(" return throw typeof delete void yield await new case in of instanceof else do default ", " " prev_word " ") > 0)) {
+      nxt_line = lines[i + 1]
+      nxt_k = 1
+      while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[[:space:]]/) nxt_k++
+      if (nxt_k > length(nxt_line) || index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "=")) { in_decl = 0; decl_bare = 0 }
+      else if (substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) {
+        decl_next_word = ""
+        while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) { decl_next_word = decl_next_word substr(nxt_line, nxt_k, 1); nxt_k++ }
+        if (decl_next_word != "in" && decl_next_word != "of" && decl_next_word != "instanceof") { in_decl = 0; decl_bare = 0 }
       }
     }
     # prev_adj does not survive a newline: a + on the next line is
