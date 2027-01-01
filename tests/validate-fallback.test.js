@@ -108,7 +108,7 @@ t("passes a clean repo without python3, with both checks running", () => {
 });
 
 t("runs the design-file discovery without python3", () => {
-  const root = makeRepoCopy();
+  const root = makeRepoCopy("ms-fallback-");
   fs.writeFileSync(path.join(root, "design", "extra.css"), "\nbutton { color: red; }\n");
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);
