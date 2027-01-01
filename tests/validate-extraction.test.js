@@ -3584,3 +3584,83 @@ t("fails when an undefined token follows a regex in a block after a var declarat
   assert.equal(status, 1, output);
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
+
+t("fails when an undefined token follows a regex after a var declaration continued by an initializer past a blank line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A blank line does not end the declaration: the =
+  // after it still continues the bare declarator, so y
+  // is a declarator and /[//]/ is a regex, not division.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x\n\n= 5, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued by a declarator past a comment-only line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A comment-only line does not end the declaration
+  // either: the , after it still adds a declarator.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x\n// comment\n, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued past a multi-line block comment", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A block comment spanning lines is comment-only
+  // material, not a continuation token and not ASI.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x\n/* comment\nmore */\n= 5, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued past a block comment opened on the declarator line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // The declarator line ends inside a block comment;
+  // the lookahead must start in comment state.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x /* c\n*/\n= 5, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued by a binary operator past a blank line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same blank-line skip for the initializer-value
+  // lookahead: the + continues the initializer, so y
+  // is still a bare declarator.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = 5\n\n+ 1, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a comma expression after a var declaration ended by ASI past a blank line leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Skipping the blank line must not keep the
+  // declaration alive: foo, bar is a comma expression
+  // and the / is division, so the // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x\n\nfoo, bar\n/ 2; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});

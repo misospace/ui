@@ -886,7 +886,46 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
 # class_decl uses the same statement-position test, plus label_colon.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, decl_next_word, in_decl, decl_bare, decl_pdepth, decl_bdepth, decl_brdepth) {
+# First significant token on line `start` (1-based), skipping
+# whitespace and comment material (// and /* */, including a block
+# comment opened on the current line and closed on this one).
+# Sets res[1] to the remainder of the line holding that token, res[2]
+# to 1 (the token starts there), and res[3] to 1 when a token was
+# found, 0 otherwise; res[4] is 1 when the line was blank or
+# comment-only and more lines follow. JS lookahead only: a
+# declaration may continue after intervening blank or comment-only
+# lines, so a bare next-line test would end it by ASI too early.
+# A blank or comment-only next line defers the decision to the
+# following line end instead of scanning ahead: no state changes
+# on such a line, so deferring is equivalent and stays O(1).
+function decl_next_token(lines, start, end, start_in_c, res,   k, d, t, cmt) {
+  res[1] = ""
+  res[2] = 1
+  res[3] = 0
+  res[4] = 0
+  if (start > end) return
+  t = lines[start]
+  cmt = start_in_c
+  k = 1
+  while (k <= length(t)) {
+    if (cmt) {
+      d = index(substr(t, k), "*/")
+      if (d == 0) break
+      k += d + 1
+      cmt = 0
+      continue
+    }
+    if (substr(t, k, 1) ~ /[[:space:]]/) { k++; continue }
+    if (substr(t, k, 2) == "//") break
+    if (substr(t, k, 2) == "/*") { cmt = 1; k += 2; continue }
+    res[1] = substr(t, k)
+    res[2] = 1
+    res[3] = 1
+    return
+  }
+  if (start < end) res[4] = 1
+}
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, decl_next_word, in_decl, decl_bare, decl_pdepth, decl_bdepth, decl_brdepth, decl_nxt) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -1566,14 +1605,17 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # statement position. A / is such a token: / cannot continue
     # a declarator, so var x\n/[//]/ is a regex statement, not
     # division (a / after a plain value, x\n/ 2, still continues
-    # that expression and keeps prev_word). A blank next line
-    # has no continuation token, so ASI applies there too.
+    # that expression and keeps prev_word). Blank and comment-only
+    # lines are not the continuation token: decl_next_token
+    # defers past them, so only the first significant token
+    # decides. No significant token at all (end of input)
+    # is still ASI.
     decl_asi = 0
     if (mode == "js" && i < n && prev_word != "" && decl_bare) {
-      nxt_line = lines[i + 1]
-      nxt_k = 1
-      while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[[:space:]]/) nxt_k++
-      decl_asi = (nxt_k > length(nxt_line) || index("=,)", substr(nxt_line, nxt_k, 1)) == 0) ? 1 : 0
+      decl_next_token(lines, i + 1, n, in_c, decl_nxt)
+      nxt_line = decl_nxt[1]
+      nxt_k = decl_nxt[2]
+      decl_asi = (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0) || (decl_nxt[3] == 0 && decl_nxt[4] == 0) ? 1 : 0
     }
     if (decl_asi) {
       prev_word = ""
@@ -1599,10 +1641,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # Inside an unclosed initializer the depths differ and the
     # line end is not a statement end.
     if (!decl_asi && mode == "js" && i < n && in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth && (prev_word != "" || prev_sig == ")" || prev_sig == "]" || prev_sig == "}" || prev_sig ~ /[0-9]/ || prev_sig == "\"" || prev_sig == "'" || prev_sig == "`") && !(prev_word != "" && index(" return throw typeof delete void yield await new case in of instanceof else do default ", " " prev_word " ") > 0)) {
-      nxt_line = lines[i + 1]
-      nxt_k = 1
-      while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[[:space:]]/) nxt_k++
-      if (nxt_k > length(nxt_line) || index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "=")) { in_decl = 0; decl_bare = 0 }
+      decl_next_token(lines, i + 1, n, in_c, decl_nxt)
+      nxt_line = decl_nxt[1]
+      nxt_k = decl_nxt[2]
+      if ((decl_nxt[3] == 0 && decl_nxt[4] == 0) || (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "="))) { in_decl = 0; decl_bare = 0 }
       else if (substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) {
         decl_next_word = ""
         while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) { decl_next_word = decl_next_word substr(nxt_line, nxt_k, 1); nxt_k++ }
