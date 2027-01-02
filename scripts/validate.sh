@@ -909,7 +909,9 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
 # prev_sig and prev_word track those across lines, except return,
 # throw, and yield, which forbid a newline before the operand: at
 # a line end a genuine keyword is cleared and prev_sig resets to
-# statement position (""). A
+# statement position (""). A var/let/const declarator is cleared
+# the same way, but only when lookahead shows the next line does
+# not continue the declaration (see the line-end block). A
 # previous identifier,
 # number, closing )/]/}, quote, or backtick means the / is division, with
 # two statement-position exceptions: a ) closing a control header
@@ -976,7 +978,46 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
 # class_decl uses the same statement-position test, plus label_colon.
 # `file` and `base` shape the reports for an
 # unterminated comment or string; the text's first line is file line `base`.
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close) {
+# First significant token on line `start` (1-based), skipping
+# whitespace and comment material (// and /* */, including a block
+# comment opened on the current line and closed on this one).
+# Sets res[1] to the remainder of the line holding that token, res[2]
+# to 1 (the token starts there), and res[3] to 1 when a token was
+# found, 0 otherwise; res[4] is 1 when the line was blank or
+# comment-only and more lines follow. JS lookahead only: a
+# declaration may continue after intervening blank or comment-only
+# lines, so a bare next-line test would end it by ASI too early.
+# A blank or comment-only next line defers the decision to the
+# following line end instead of scanning ahead: no state changes
+# on such a line, so deferring is equivalent and stays O(1).
+function decl_next_token(lines, start, end, start_in_c, res,   k, d, t, cmt) {
+  res[1] = ""
+  res[2] = 1
+  res[3] = 0
+  res[4] = 0
+  if (start > end) return
+  t = lines[start]
+  cmt = start_in_c
+  k = 1
+  while (k <= length(t)) {
+    if (cmt) {
+      d = index(substr(t, k), "*/")
+      if (d == 0) break
+      k += d + 1
+      cmt = 0
+      continue
+    }
+    if (substr(t, k, 1) ~ /[[:space:]]/) { k++; continue }
+    if (substr(t, k, 2) == "//") break
+    if (substr(t, k, 2) == "/*") { cmt = 1; k += 2; continue }
+    res[1] = substr(t, k)
+    res[2] = 1
+    res[3] = 1
+    return
+  }
+  if (start < end) res[4] = 1
+}
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, decl_next_word, in_decl, decl_bare, decl_pdepth, decl_bdepth, decl_brdepth, decl_nxt, decl_sp, decl_st_p, decl_st_b, decl_st_br) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -1016,6 +1057,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   case_pdepth = 0
   case_bdepth = 0
   case_ternary = 0
+  in_decl = 0
+  decl_bare = 0
+  decl_pdepth = 0
+  decl_bdepth = 0
+  decl_brdepth = 0
+  decl_sp = 0
   # The last real line: split() leaves an empty final element for a
   # trailing newline, which is not a line of its own.
   last = n
@@ -1245,6 +1292,26 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             class_brdepth = brdepth
           }
           case_colon = 0
+          # Same decl_bare / in_decl update as the whitespace and
+          # line-end flushes: a comment is a token boundary, so a
+          # word flushed here is still a bare declarator (or arms
+          # the declaration) for the line-end ASI lookahead.
+          decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
+          if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) {
+            # A declaration armed inside another declaration's
+            # initializer (var x = function () { var z; }, y) is
+            # nested: save the outer state on the declaration stack
+            # so ending the inner declaration restores it instead of
+            # losing it. Same-depth arming means the previous
+            # declaration already ended; there is nothing to save.
+            if (in_decl && (pdepth != decl_pdepth || bdepth != decl_bdepth || brdepth != decl_brdepth)) {
+              decl_sp++
+              decl_st_p[decl_sp] = decl_pdepth
+              decl_st_b[decl_sp] = decl_bdepth
+              decl_st_br[decl_sp] = decl_brdepth
+            }
+            in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth
+          }
           prev_prev_prev_word = prev_prev_word
           prev_prev_word = prev_word
           prev_word = cur_word
@@ -1295,6 +1362,30 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               class_brdepth = brdepth
             }
             case_colon = 0
+            # decl_bare: the flushed word is a bare declarator when
+            # it follows var/let/const, or a comma at the depths
+            # recorded when in_decl was armed (var x, y). Delimiters
+            # do not clear in_decl: an initializer may contain
+            # ( { [ ... ], and its closing delimiter restores the
+            # recorded depths, so the next top-level comma arms.
+            # A comma inside an initializer is at a deeper depth
+            # and does not arm.
+            decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
+            if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) {
+            # A declaration armed inside another declaration's
+            # initializer (var x = function () { var z; }, y) is
+            # nested: save the outer state on the declaration stack
+            # so ending the inner declaration restores it instead of
+            # losing it. Same-depth arming means the previous
+            # declaration already ended; there is nothing to save.
+            if (in_decl && (pdepth != decl_pdepth || bdepth != decl_bdepth || brdepth != decl_brdepth)) {
+              decl_sp++
+              decl_st_p[decl_sp] = decl_pdepth
+              decl_st_b[decl_sp] = decl_bdepth
+              decl_st_br[decl_sp] = decl_brdepth
+            }
+            in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth
+          }
             prev_prev_prev_word = prev_prev_word
             prev_prev_word = prev_word
             prev_word = cur_word
@@ -1395,6 +1486,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           prev_sig = c
           prev_adj = c
           prev_control_close = 0
+          last_paren_control = 0
           stmt_close = 0
           label_colon = 0
           prev_brace_close = ""
@@ -1403,6 +1495,20 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           case_colon = 0
           last_paren_kind = (pdepth > 0) ? pstack[pdepth--] : ""
+          if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) {
+            # The declaration's scope ended. A declaration nested
+            # inside an outer declaration's initializer saved the
+            # outer state on the stack: restore it instead of
+            # dropping the outer declaration with the inner one.
+            if (decl_sp > 0) {
+              decl_pdepth = decl_st_p[decl_sp]
+              decl_bdepth = decl_st_b[decl_sp]
+              decl_brdepth = decl_st_br[decl_sp]
+              decl_sp--
+            } else {
+              in_decl = 0
+            }
+          }
           prev_control_close = (last_paren_kind == "control") ? 1 : 0
           # Kept across following words (function/class/name) so a
           # declaration after a control header is recognised; cleared
@@ -1423,6 +1529,20 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           case_colon = 0
           prev_close = (bdepth > 0 && (top = bstack[bdepth--]) == "block") ? "block" : "value"
+          if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) {
+            # The declaration's scope ended. A declaration nested
+            # inside an outer declaration's initializer saved the
+            # outer state on the stack: restore it instead of
+            # dropping the outer declaration with the inner one.
+            if (decl_sp > 0) {
+              decl_pdepth = decl_st_p[decl_sp]
+              decl_bdepth = decl_st_b[decl_sp]
+              decl_brdepth = decl_st_br[decl_sp]
+              decl_sp--
+            } else {
+              in_decl = 0
+            }
+          }
           prev_control_close = 0
           cur_word = ""
           prev_word = ""
@@ -1440,8 +1560,22 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # at the class's recorded pdepth and must not consume the pending
           # class body; the body brace is the one at the recorded bracket
           # depth as well.
-          if (c == "[") brdepth++
-          else if (c == "]") brdepth--
+          if (c == "[") { brdepth++ }
+          else if (c == "]") {
+            brdepth--
+            if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) {
+              # Same scope-ended rule as the ) and } closes: a
+              # nested declaration restores the outer state.
+              if (decl_sp > 0) {
+                decl_pdepth = decl_st_p[decl_sp]
+                decl_bdepth = decl_st_b[decl_sp]
+                decl_brdepth = decl_st_br[decl_sp]
+                decl_sp--
+              } else {
+                in_decl = 0
+              }
+            }
+          }
           colon_prev_sig = prev_sig
           colon_prev_close = prev_brace_close
           if (cur_word == "function") {
@@ -1515,6 +1649,22 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               label_colon = 0
             }
           } else if (c == ";") {
+            # Only a semicolon at the declaration's recorded depths
+            # ends it: a semicolon inside a nested initializer (a
+            # function body, parens, brackets) leaves the outer
+            # declaration open, so the comma after it still adds a
+            # declarator. A nested declaration that saved the outer
+            # state on the stack hands it back here.
+            if (in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth) {
+              if (decl_sp > 0) {
+                decl_pdepth = decl_st_p[decl_sp]
+                decl_bdepth = decl_st_b[decl_sp]
+                decl_brdepth = decl_st_br[decl_sp]
+                decl_sp--
+              } else {
+                in_decl = 0
+              }
+            }
             if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth) {
               case_pending = 0
               case_ternary = 0
@@ -1573,6 +1723,22 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         class_brdepth = brdepth
       }
       case_colon = 0
+      # Same decl_bare / in_decl update as the whitespace flush
+      # above: a word flushed at the line end is still a bare
+      # declarator for the line-end ASI lookahead below.
+      decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
+      if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) {
+        # Same nested-arming rule as the whitespace and comment
+        # flushes: a declaration armed inside another declaration's
+        # initializer saves the outer state on the stack.
+        if (in_decl && (pdepth != decl_pdepth || bdepth != decl_bdepth || brdepth != decl_brdepth)) {
+          decl_sp++
+          decl_st_p[decl_sp] = decl_pdepth
+          decl_st_b[decl_sp] = decl_bdepth
+          decl_st_br[decl_sp] = decl_brdepth
+        }
+        in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth
+      }
       prev_prev_prev_word = prev_prev_word
       prev_prev_word = prev_word
       prev_word = cur_word
@@ -1615,6 +1781,104 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         prev_control_close = 0
         last_paren_control = 0
         prev_close = ""
+      }
+    }
+    # A var/let/const declarator ending a line: at the line end
+    # prev_word holds the declarator and decl_bare marks it as
+    # one (a trailing space flushes the same way; a comma
+    # declarator such as var x, y is a declarator too). Unlike
+    # break/continue, a declaration may continue on the next
+    # line (var x\n= 5, var x\n, y), so the line end is decided
+    # by lookahead at the next line's first significant token:
+    # only a token that can continue a bare declarator (an
+    # initializer =, a next declarator ,, or the ) of a for
+    # header) keeps the declarator in place. Anything else
+    # cannot be parsed as part of the declaration, so ASI ends
+    # it at the line boundary and the next line starts at
+    # statement position. A / is such a token: / cannot continue
+    # a declarator, so var x\n/[//]/ is a regex statement, not
+    # division (a / after a plain value, x\n/ 2, still continues
+    # that expression and keeps prev_word). Blank and comment-only
+    # lines are not the continuation token: decl_next_token
+    # defers past them, so only the first significant token
+    # decides. No significant token at all (end of input)
+    # is still ASI.
+    decl_asi = 0
+    if (mode == "js" && i < n && prev_word != "" && decl_bare) {
+      decl_next_token(lines, i + 1, n, in_c, decl_nxt)
+      nxt_line = decl_nxt[1]
+      nxt_k = decl_nxt[2]
+      decl_asi = (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0) || (decl_nxt[3] == 0 && decl_nxt[4] == 0) ? 1 : 0
+    }
+    if (decl_asi) {
+      prev_word = ""
+      prev_prev_word = ""
+      # The bare declarator's declaration ends at the line boundary.
+      # A nested declaration hands the outer state back from the
+      # declaration stack instead of dropping it with the inner one.
+      if (decl_sp > 0) {
+        decl_pdepth = decl_st_p[decl_sp]
+        decl_bdepth = decl_st_b[decl_sp]
+        decl_brdepth = decl_st_br[decl_sp]
+        decl_sp--
+      } else {
+        in_decl = 0
+      }
+      decl_bare = 0
+      if (!word_dot) {
+        prev_sig = ""
+        prev_control_close = 0
+        last_paren_control = 0
+        prev_close = ""
+      }
+    }
+    # The same ASI end for a declaration whose last token is not a
+    # bare declarator (var x = f(), var x = 5): at the recorded
+    # depths, a next line that cannot continue the initializer
+    # expression ends the declaration, so in_decl must not
+    # survive to arm a comma on the next line as a declarator
+    # (var x = f()\nfoo, bar\n/ 2 would otherwise read the /
+    # as a regex). A binary operator, ., (, [, /, or ` continues
+    # the expression, and so do the in/of/instanceof words; a
+    # plain identifier, number, or other token does not. An
+    # adjacent ++ or -- is not a binary operator at a line
+    # start: postfix ++/-- cannot cross a line terminator, so
+    # it is a prefix operator on a new statement and ASI ends
+    # the declaration (a space-separated + + or += still
+    # continues the initializer).
+    # Inside an unclosed initializer the depths differ and the
+    # line end is not a statement end.
+    if (!decl_asi && mode == "js" && i < n && in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth && (prev_word != "" || prev_sig == ")" || prev_sig == "]" || prev_sig == "}" || prev_sig ~ /[0-9]/ || prev_sig == "\"" || prev_sig == "'" || prev_sig == "`") && !(prev_word != "" && index(" return throw typeof delete void yield await new case in of instanceof else do default ", " " prev_word " ") > 0)) {
+      decl_next_token(lines, i + 1, n, in_c, decl_nxt)
+      nxt_line = decl_nxt[1]
+      nxt_k = decl_nxt[2]
+      if ((decl_nxt[3] == 0 && decl_nxt[4] == 0) || (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && (index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 || (substr(nxt_line, nxt_k, 1) == "+" && substr(nxt_line, nxt_k + 1, 1) == "+") || (substr(nxt_line, nxt_k, 1) == "-" && substr(nxt_line, nxt_k + 1, 1) == "-")) && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "=") && !(substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/))) {
+        # The declaration ends at the line boundary; a nested
+        # declaration restores the outer state from the stack.
+        if (decl_sp > 0) {
+          decl_pdepth = decl_st_p[decl_sp]
+          decl_bdepth = decl_st_b[decl_sp]
+          decl_brdepth = decl_st_br[decl_sp]
+          decl_sp--
+        } else {
+          in_decl = 0
+        }
+        decl_bare = 0
+      }
+      else if (substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) {
+        decl_next_word = ""
+        while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[A-Za-z0-9_$]/) { decl_next_word = decl_next_word substr(nxt_line, nxt_k, 1); nxt_k++ }
+        if (decl_next_word != "in" && decl_next_word != "of" && decl_next_word != "instanceof") {
+          if (decl_sp > 0) {
+            decl_pdepth = decl_st_p[decl_sp]
+            decl_bdepth = decl_st_b[decl_sp]
+            decl_brdepth = decl_st_br[decl_sp]
+            decl_sp--
+          } else {
+            in_decl = 0
+          }
+          decl_bare = 0
+        }
       }
     }
     # prev_adj does not survive a newline: a + on the next line is
