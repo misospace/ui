@@ -1409,10 +1409,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             # outer state on the stack: restore it instead of
             # dropping the outer declaration with the inner one.
             if (decl_sp > 0) {
-              decl_sp--
               decl_pdepth = decl_st_p[decl_sp]
               decl_bdepth = decl_st_b[decl_sp]
               decl_brdepth = decl_st_br[decl_sp]
+              decl_sp--
             } else {
               in_decl = 0
             }
@@ -1443,10 +1443,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             # outer state on the stack: restore it instead of
             # dropping the outer declaration with the inner one.
             if (decl_sp > 0) {
-              decl_sp--
               decl_pdepth = decl_st_p[decl_sp]
               decl_bdepth = decl_st_b[decl_sp]
               decl_brdepth = decl_st_br[decl_sp]
+              decl_sp--
             } else {
               in_decl = 0
             }
@@ -1475,10 +1475,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               # Same scope-ended rule as the ) and } closes: a
               # nested declaration restores the outer state.
               if (decl_sp > 0) {
-                decl_sp--
                 decl_pdepth = decl_st_p[decl_sp]
                 decl_bdepth = decl_st_b[decl_sp]
                 decl_brdepth = decl_st_br[decl_sp]
+                decl_sp--
               } else {
                 in_decl = 0
               }
@@ -1565,10 +1565,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             # state on the stack hands it back here.
             if (in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth) {
               if (decl_sp > 0) {
-                decl_sp--
                 decl_pdepth = decl_st_p[decl_sp]
                 decl_bdepth = decl_st_b[decl_sp]
                 decl_brdepth = decl_st_br[decl_sp]
+                decl_sp--
               } else {
                 in_decl = 0
               }
@@ -1725,10 +1725,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       # A nested declaration hands the outer state back from the
       # declaration stack instead of dropping it with the inner one.
       if (decl_sp > 0) {
-        decl_sp--
         decl_pdepth = decl_st_p[decl_sp]
         decl_bdepth = decl_st_b[decl_sp]
         decl_brdepth = decl_st_br[decl_sp]
+        decl_sp--
       } else {
         in_decl = 0
       }
@@ -1759,10 +1759,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         # The declaration ends at the line boundary; a nested
         # declaration restores the outer state from the stack.
         if (decl_sp > 0) {
-          decl_sp--
           decl_pdepth = decl_st_p[decl_sp]
           decl_bdepth = decl_st_b[decl_sp]
           decl_brdepth = decl_st_br[decl_sp]
+          decl_sp--
         } else {
           in_decl = 0
         }
@@ -1773,10 +1773,10 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
         while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) { decl_next_word = decl_next_word substr(nxt_line, nxt_k, 1); nxt_k++ }
         if (decl_next_word != "in" && decl_next_word != "of" && decl_next_word != "instanceof") {
           if (decl_sp > 0) {
-            decl_sp--
             decl_pdepth = decl_st_p[decl_sp]
             decl_bdepth = decl_st_b[decl_sp]
             decl_brdepth = decl_st_br[decl_sp]
+            decl_sp--
           } else {
             in_decl = 0
           }

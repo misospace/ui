@@ -3924,3 +3924,19 @@ t("passes when a comma expression after an ASI-ended nested declaration leaves a
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
 });
+
+t("fails when an undefined token follows a regex after a nested declaration inside an outer function", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // The outer declaration is recorded at bdepth 1 (inside f), so
+  // restoring it from the declaration stack must read the slot
+  // before decrementing decl_sp: reading after the decrement would
+  // restore the unset slot 0 and y would not be a bare declarator,
+  // so /[//]/ would be misread as division. (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'function f() { var x = function () { var z; }, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
