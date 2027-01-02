@@ -95,7 +95,7 @@ function contrastRatio(a, b) {
 
 // Copy the repository (minus .git) into a fresh temp dir; return its root.
 // `prefix` names the temp dir so concurrent fixture runs stay distinguishable.
-function makeRepoCopy(prefix) {
+function makeRepoCopy(prefix = "ms-repo-copy-") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   fs.cpSync(REPO_ROOT, root, {
     recursive: true,
