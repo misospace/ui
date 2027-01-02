@@ -3155,6 +3155,51 @@ t("fails when an undefined token follows a regex after a labeled break with a tr
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
 
+t("passes when a division after an identifier following a multi-line comment after break leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A line terminator inside a block comment is a line terminator
+  // for ASI: break /*c\n*/ outer is break; plus an outer expression
+  // statement, not a labeled break, so the / on the next line is
+  // division continuing outer and the trailing // comment is
+  // dropped. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'outer: while (x) {\nbreak /*c\n*/ outer\n/ 2; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a break split by a carriage return", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A \r is a line terminator: the break must end at the \r
+  // boundary, so the / after it opens a regex. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'while (x) { break\r/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a labeled break split by a carriage return", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A \r between the statement and break, and another between
+  // the label and the /, each run the line-end ASI blocks: the
+  // labeled break still ends at the boundary and /[//]/ is a
+  // regex. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'outer: while (x) { foo()\rbreak outer\r/[//]/.test(x); el.style.color = "var(--ms-no-such-token)"; }\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
 t("passes when a division after a class expression with a computed heritage expression leaves a trailing // comment dropped", () => {
   const root = makeRepoCopy("ms-validate-extraction-");
   // var C = class ... {} is a class expression, a value: the bracket
@@ -3349,6 +3394,20 @@ t("fails when an undefined token follows a regex after a var declaration split a
   fs.writeFileSync(
     path.join(root, "design/extra.js"),
     'var x\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration split by a carriage return", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same class as the \n split, with a \r between the declarator
+  // and the /: a \r is a line terminator, so the line-end
+  // lookahead runs and ASI ends the declaration. (Issue #65.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x\r/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
   );
   const { status, output } = runValidate(root);
   assert.equal(status, 1, output);

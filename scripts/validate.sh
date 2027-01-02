@@ -1018,7 +1018,9 @@ function decl_next_token(lines, start, end, start_in_c, res,   k, d, t, cmt) {
   if (start < end) res[4] = 1
 }
 function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, decl_next_word, in_decl, decl_bare, decl_pdepth, decl_bdepth, decl_brdepth, decl_nxt, decl_sp, decl_st_p, decl_st_b, decl_st_br) {
-  n = split(css, lines, "\n")
+  # \r and \r\n are line terminators too, so split on them as well
+  # as \n: a \r-only break must run the line-end ASI blocks below.
+  n = split(css, lines, /\r\n|\n|\r/)
   out = ""
   in_c = 0
   in_s = ""
