@@ -3940,3 +3940,77 @@ t("fails when an undefined token follows a regex after a nested declaration insi
   assert.equal(status, 1, output);
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
+
+t("fails when an undefined token follows a regex after a var declaration continued by instanceof on the next line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // instanceof continues the initializer, so the declaration is
+  // still open and y after the comma is a declarator: ASI ends
+  // the declaration at the next line boundary and /[//]/ is a
+  // regex, not division. The identifier-starting lookahead must
+  // not clear in_decl before the instanceof word check runs.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\ninstanceof B, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued by in on the next line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // in continues the initializer, so the declaration is still
+  // open and y after the comma is a declarator: ASI ends the
+  // declaration at the next line boundary and /[//]/ is a regex,
+  // not division. The identifier-starting lookahead must not
+  // clear in_decl before the in word check runs.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\nin B, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued by of on the next line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // of continues the initializer, so the declaration is still
+  // open and y after the comma is a declarator: ASI ends the
+  // declaration at the next line boundary and /[//]/ is a regex,
+  // not division. The identifier-starting lookahead must not
+  // clear in_decl before the of word check runs.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\nof B, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a comma expression after a var declaration ended by ASI before an instanceof-prefixed identifier leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // instanceofX is an identifier, not the instanceof operator: the
+  // word scan must include digits and letters so it does not match
+  // the instanceof continuation. ASI ends the declaration.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\ninstanceofX, y\n/ 2; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a comma expression after a var declaration ended by ASI before a plain identifier leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A plain identifier cannot continue the initializer, so ASI
+  // ends the declaration: foo, y is a comma expression and the
+  // / is division, so the // comment is dropped.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\nfoo, y\n/ 2; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});

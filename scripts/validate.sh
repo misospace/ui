@@ -1847,7 +1847,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       decl_next_token(lines, i + 1, n, in_c, decl_nxt)
       nxt_line = decl_nxt[1]
       nxt_k = decl_nxt[2]
-      if ((decl_nxt[3] == 0 && decl_nxt[4] == 0) || (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "="))) {
+      if ((decl_nxt[3] == 0 && decl_nxt[4] == 0) || (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "=") && !(substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/))) {
         # The declaration ends at the line boundary; a nested
         # declaration restores the outer state from the stack.
         if (decl_sp > 0) {
@@ -1862,7 +1862,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       }
       else if (substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) {
         decl_next_word = ""
-        while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) { decl_next_word = decl_next_word substr(nxt_line, nxt_k, 1); nxt_k++ }
+        while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[A-Za-z0-9_$]/) { decl_next_word = decl_next_word substr(nxt_line, nxt_k, 1); nxt_k++ }
         if (decl_next_word != "in" && decl_next_word != "of" && decl_next_word != "instanceof") {
           if (decl_sp > 0) {
             decl_pdepth = decl_st_p[decl_sp]
