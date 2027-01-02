@@ -3819,3 +3819,108 @@ t("passes when a semicolon at the declaration depths still ends the declaration"
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
 });
+
+t("fails when an undefined token follows a regex after a var declaration with a nested declaration in a function initializer", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A nested declaration (var z) inside the initializer must not
+  // replace the outer declaration state: its semicolon ends only the
+  // inner declaration, the outer state is restored, and y after the
+  // top-level comma is still a bare declarator. ASI ends the
+  // declaration at the line boundary and /[//]/ is a regex, not
+  // division. (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = function () { var z; }, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a nested declaration ended by ASI at the line end", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // The inner declaration var z ends at the line boundary (the next
+  // line's ; cannot continue it): the line-end lookahead must restore
+  // the outer declaration state, not drop it with the inner one, so
+  // y is still a bare declarator and /[//]/ is a regex. (Review of
+  // #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = function () { var z\n; }, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a nested declaration ended by the closing brace", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // ASI also ends var z at the } (no semicolon): the depth-drop on
+  // the closing brace must restore the outer declaration state so
+  // the comma declarator y is still armed and /[//]/ is a regex.
+  // (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = function () { var z }, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after nested declarations at several depths", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Each nesting level saves and restores its own outer state: the
+  // innermost semicolon ends only var c, and the comma declarators d
+  // and e are still armed at their recorded depths, so /[//]/ is a
+  // regex. (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var a = function () { var b = function () { var c; }, d; }, e\n/[//]/.test(e); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a nested declaration in a call initializer", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same nested-declaration class through a call initializer: the
+  // parens and the function body both close back to the recorded
+  // depths, so y is a bare declarator and /[//]/ is a regex.
+  // (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = foo(function () { var z; }), y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a defined token follows a regex after a nested declaration in a function initializer", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Guard against a false verdict: the restored declaration state
+  // must not keep scanning past the declaration end; only a defined
+  // token keeps the gate green. (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = function () { var z; }, y\n/[//]/.test(y); el.style.color = "var(--ms-primary)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a comma expression after an ASI-ended nested declaration leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // The inner declaration ends at its semicolon and the outer
+  // declaration at the semicolon after the function body: foo, bar
+  // is a comma expression, the / is division, and the trailing //
+  // comment is dropped. (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = function () { var z; }; foo, bar\n/ 2; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});

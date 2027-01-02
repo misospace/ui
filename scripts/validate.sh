@@ -925,7 +925,7 @@ function decl_next_token(lines, start, end, start_in_c, res,   k, d, t, cmt) {
   }
   if (start < end) res[4] = 1
 }
-function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, decl_next_word, in_decl, decl_bare, decl_pdepth, decl_bdepth, decl_brdepth, decl_nxt) {
+function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, line, s, d, in_c, cstart, in_s, sstart, esc, esc_nl, c, hexn, in_re, in_re_class, prev_sig, prev_word, prev_prev_word, prev_prev_prev_word, cur_word, eff, can, word_dot, dot_pending, pstack, bstack, pdepth, bdepth, brdepth, prev_adj, dot_run, prev_control_close, prev_close, last_paren_control, last_paren_kind, func_kw, func_decl, class_pending, class_decl, class_pdepth, class_brdepth, cstack, cstack_pdepth, cstack_brdepth, cdepth, case_pending, case_colon, case_pdepth, case_bdepth, case_ternary, case_prev_adj, top, bc_label, stmt_close, label_colon, colon_prev_sig, colon_prev_close, prev_brace_close, decl_asi, nxt_line, nxt_k, decl_next_word, in_decl, decl_bare, decl_pdepth, decl_bdepth, decl_brdepth, decl_nxt, decl_sp, decl_st_p, decl_st_b, decl_st_br) {
   n = split(css, lines, "\n")
   out = ""
   in_c = 0
@@ -970,6 +970,7 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
   decl_pdepth = 0
   decl_bdepth = 0
   decl_brdepth = 0
+  decl_sp = 0
   # The last real line: split() leaves an empty final element for a
   # trailing newline, which is not a line of its own.
   last = n
@@ -1204,7 +1205,21 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # word flushed here is still a bare declarator (or arms
           # the declaration) for the line-end ASI lookahead.
           decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
-          if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) { in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth }
+          if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) {
+            # A declaration armed inside another declaration's
+            # initializer (var x = function () { var z; }, y) is
+            # nested: save the outer state on the declaration stack
+            # so ending the inner declaration restores it instead of
+            # losing it. Same-depth arming means the previous
+            # declaration already ended; there is nothing to save.
+            if (in_decl && (pdepth != decl_pdepth || bdepth != decl_bdepth || brdepth != decl_brdepth)) {
+              decl_sp++
+              decl_st_p[decl_sp] = decl_pdepth
+              decl_st_b[decl_sp] = decl_bdepth
+              decl_st_br[decl_sp] = decl_brdepth
+            }
+            in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth
+          }
           prev_prev_prev_word = prev_prev_word
           prev_prev_word = prev_word
           prev_word = cur_word
@@ -1264,7 +1279,21 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             # A comma inside an initializer is at a deeper depth
             # and does not arm.
             decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
-            if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) { in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth }
+            if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) {
+            # A declaration armed inside another declaration's
+            # initializer (var x = function () { var z; }, y) is
+            # nested: save the outer state on the declaration stack
+            # so ending the inner declaration restores it instead of
+            # losing it. Same-depth arming means the previous
+            # declaration already ended; there is nothing to save.
+            if (in_decl && (pdepth != decl_pdepth || bdepth != decl_bdepth || brdepth != decl_brdepth)) {
+              decl_sp++
+              decl_st_p[decl_sp] = decl_pdepth
+              decl_st_b[decl_sp] = decl_bdepth
+              decl_st_br[decl_sp] = decl_brdepth
+            }
+            in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth
+          }
             prev_prev_prev_word = prev_prev_word
             prev_prev_word = prev_word
             prev_word = cur_word
@@ -1374,7 +1403,20 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           case_colon = 0
           last_paren_kind = (pdepth > 0) ? pstack[pdepth--] : ""
-          if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) in_decl = 0
+          if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) {
+            # The declaration's scope ended. A declaration nested
+            # inside an outer declaration's initializer saved the
+            # outer state on the stack: restore it instead of
+            # dropping the outer declaration with the inner one.
+            if (decl_sp > 0) {
+              decl_sp--
+              decl_pdepth = decl_st_p[decl_sp]
+              decl_bdepth = decl_st_b[decl_sp]
+              decl_brdepth = decl_st_br[decl_sp]
+            } else {
+              in_decl = 0
+            }
+          }
           prev_control_close = (last_paren_kind == "control") ? 1 : 0
           # Kept across following words (function/class/name) so a
           # declaration after a control header is recognised; cleared
@@ -1395,7 +1437,20 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           if ((cur_word == "case" || cur_word == "default") && !word_dot && (cur_word == "case" || (bdepth > 0 && bstack[bdepth] == "block"))) { case_pending = 1; case_pdepth = pdepth; case_bdepth = bdepth; case_ternary = 0 }
           case_colon = 0
           prev_close = (bdepth > 0 && (top = bstack[bdepth--]) == "block") ? "block" : "value"
-          if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) in_decl = 0
+          if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) {
+            # The declaration's scope ended. A declaration nested
+            # inside an outer declaration's initializer saved the
+            # outer state on the stack: restore it instead of
+            # dropping the outer declaration with the inner one.
+            if (decl_sp > 0) {
+              decl_sp--
+              decl_pdepth = decl_st_p[decl_sp]
+              decl_bdepth = decl_st_b[decl_sp]
+              decl_brdepth = decl_st_br[decl_sp]
+            } else {
+              in_decl = 0
+            }
+          }
           prev_control_close = 0
           cur_word = ""
           prev_word = ""
@@ -1414,7 +1469,21 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
           # class body; the body brace is the one at the recorded bracket
           # depth as well.
           if (c == "[") { brdepth++ }
-          else if (c == "]") { brdepth--; if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) in_decl = 0 }
+          else if (c == "]") {
+            brdepth--
+            if (in_decl && (pdepth < decl_pdepth || bdepth < decl_bdepth || brdepth < decl_brdepth)) {
+              # Same scope-ended rule as the ) and } closes: a
+              # nested declaration restores the outer state.
+              if (decl_sp > 0) {
+                decl_sp--
+                decl_pdepth = decl_st_p[decl_sp]
+                decl_bdepth = decl_st_b[decl_sp]
+                decl_brdepth = decl_st_br[decl_sp]
+              } else {
+                in_decl = 0
+              }
+            }
+          }
           colon_prev_sig = prev_sig
           colon_prev_close = prev_brace_close
           if (cur_word == "function") {
@@ -1488,11 +1557,22 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               label_colon = 0
             }
           } else if (c == ";") {
-            # Only a semicolon at the declaration's recorded depths ends
-            # it: a semicolon inside a nested initializer (a function
-            # body, parens, brackets) leaves the outer declaration open,
-            # so the comma after it still adds a declarator.
-            if (in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth) in_decl = 0
+            # Only a semicolon at the declaration's recorded depths
+            # ends it: a semicolon inside a nested initializer (a
+            # function body, parens, brackets) leaves the outer
+            # declaration open, so the comma after it still adds a
+            # declarator. A nested declaration that saved the outer
+            # state on the stack hands it back here.
+            if (in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth) {
+              if (decl_sp > 0) {
+                decl_sp--
+                decl_pdepth = decl_st_p[decl_sp]
+                decl_bdepth = decl_st_b[decl_sp]
+                decl_brdepth = decl_st_br[decl_sp]
+              } else {
+                in_decl = 0
+              }
+            }
             if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth) {
               case_pending = 0
               case_ternary = 0
@@ -1555,7 +1635,18 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       # above: a word flushed at the line end is still a bare
       # declarator for the line-end ASI lookahead below.
       decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
-      if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) { in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth }
+      if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) {
+        # Same nested-arming rule as the whitespace and comment
+        # flushes: a declaration armed inside another declaration's
+        # initializer saves the outer state on the stack.
+        if (in_decl && (pdepth != decl_pdepth || bdepth != decl_bdepth || brdepth != decl_brdepth)) {
+          decl_sp++
+          decl_st_p[decl_sp] = decl_pdepth
+          decl_st_b[decl_sp] = decl_bdepth
+          decl_st_br[decl_sp] = decl_brdepth
+        }
+        in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth
+      }
       prev_prev_prev_word = prev_prev_word
       prev_prev_word = prev_word
       prev_word = cur_word
@@ -1630,7 +1721,17 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     if (decl_asi) {
       prev_word = ""
       prev_prev_word = ""
-      in_decl = 0
+      # The bare declarator's declaration ends at the line boundary.
+      # A nested declaration hands the outer state back from the
+      # declaration stack instead of dropping it with the inner one.
+      if (decl_sp > 0) {
+        decl_sp--
+        decl_pdepth = decl_st_p[decl_sp]
+        decl_bdepth = decl_st_b[decl_sp]
+        decl_brdepth = decl_st_br[decl_sp]
+      } else {
+        in_decl = 0
+      }
       decl_bare = 0
       if (!word_dot) {
         prev_sig = ""
@@ -1654,11 +1755,33 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
       decl_next_token(lines, i + 1, n, in_c, decl_nxt)
       nxt_line = decl_nxt[1]
       nxt_k = decl_nxt[2]
-      if ((decl_nxt[3] == 0 && decl_nxt[4] == 0) || (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "="))) { in_decl = 0; decl_bare = 0 }
+      if ((decl_nxt[3] == 0 && decl_nxt[4] == 0) || (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "="))) {
+        # The declaration ends at the line boundary; a nested
+        # declaration restores the outer state from the stack.
+        if (decl_sp > 0) {
+          decl_sp--
+          decl_pdepth = decl_st_p[decl_sp]
+          decl_bdepth = decl_st_b[decl_sp]
+          decl_brdepth = decl_st_br[decl_sp]
+        } else {
+          in_decl = 0
+        }
+        decl_bare = 0
+      }
       else if (substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) {
         decl_next_word = ""
         while (nxt_k <= length(nxt_line) && substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/) { decl_next_word = decl_next_word substr(nxt_line, nxt_k, 1); nxt_k++ }
-        if (decl_next_word != "in" && decl_next_word != "of" && decl_next_word != "instanceof") { in_decl = 0; decl_bare = 0 }
+        if (decl_next_word != "in" && decl_next_word != "of" && decl_next_word != "instanceof") {
+          if (decl_sp > 0) {
+            decl_sp--
+            decl_pdepth = decl_st_p[decl_sp]
+            decl_bdepth = decl_st_b[decl_sp]
+            decl_brdepth = decl_st_br[decl_sp]
+          } else {
+            in_decl = 0
+          }
+          decl_bare = 0
+        }
       }
     }
     # prev_adj does not survive a newline: a + on the next line is
