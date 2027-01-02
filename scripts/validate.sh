@@ -1488,7 +1488,11 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
               label_colon = 0
             }
           } else if (c == ";") {
-            in_decl = 0
+            # Only a semicolon at the declaration's recorded depths ends
+            # it: a semicolon inside a nested initializer (a function
+            # body, parens, brackets) leaves the outer declaration open,
+            # so the comma after it still adds a declarator.
+            if (in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth) in_decl = 0
             if (case_pending && pdepth == case_pdepth && bdepth == case_bdepth) {
               case_pending = 0
               case_ternary = 0

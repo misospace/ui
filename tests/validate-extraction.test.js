@@ -3768,3 +3768,54 @@ t("fails when an undefined token follows a regex after a const declaration whose
   assert.equal(status, 1, output);
   assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
 });
+
+t("fails when an undefined token follows a regex after a var declaration with a semicolon inside a function initializer", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // The semicolon inside the function body must not clear the
+  // outer declaration: y is still a declarator, so ASI ends the
+  // declaration and /[//]/ is a regex, not division.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = function () { foo(); }, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a let declaration with a semicolon inside a nested paren initializer", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same nested-initializer class via parens: the semicolon inside
+  // the call keeps the declaration open for the comma declarator.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x = foo(function () { bar(); }), y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a defined token follows a regex after a var declaration with a semicolon inside a function initializer", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Guard against a false verdict: only a defined token after the
+  // regex keeps the gate green.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = function () { foo(); }, y\n/[//]/.test(y); el.style.color = "var(--ms-primary)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a semicolon at the declaration depths still ends the declaration", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // The depth guard must not keep a finished declaration open:
+  // after the top-level semicolon, foo, bar is a comma expression.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = 5; foo, bar\n/ 2; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
