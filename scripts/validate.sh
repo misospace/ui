@@ -532,6 +532,30 @@ while IFS= read -r entry; do
 done <<EOF
 $design_files
 EOF
+# A regular file the scan cannot read must fail closed here, per file,
+# instead of being read as empty by the awk scan below. Only regular
+# files (-f follows symlinks) are tested: a dangling symlink or one to
+# a directory still reaches the awk scan's DESIGN_UNREC verdict, which
+# the design-file tests pin. The same applies to every file under
+# reference/, HTML or not: the scan only walks reference/index.html,
+# so an unreadable extra file would otherwise pass unseen.
+while IFS= read -r entry; do
+  if [ -n "$entry" ] && [ -f "$entry" ] && [ ! -r "$entry" ]; then
+    fail "cannot scan $entry for --ms-* token uses"
+  fi
+done <<EOF
+$design_files
+EOF
+if ! reference_files="$(find reference '!' -type d | LC_ALL=C sort)"; then
+  fail "cannot list the files under reference/"
+fi
+while IFS= read -r entry; do
+  if [ -n "$entry" ] && [ -f "$entry" ] && [ ! -r "$entry" ]; then
+    fail "cannot scan $entry for --ms-* token uses"
+  fi
+done <<EOF
+$reference_files
+EOF
 if ! scan="$(MS_UI_DESIGN_FILES="$design_files" awk -v tokens=design/tokens.css -v page=reference/index.html -f - <<'AWK'
 function line_of(text, pos,   c, k) {
   k = 1
@@ -593,6 +617,71 @@ function find_raw_close(text, from, name,   low, k, pos, sb, bc) {
   return 0
 }
 
+# Position of the close tag that ends a <script> element, following the
+# HTML script-data states (script_escape: 0 plain, 1 escaped, 2
+# double-escaped). <!-- enters the escaped state only from plain data; a
+# <script> open tag (boundary after the name) enters double-escaped only
+# from escaped; --> in either escaped state returns to plain data; and a
+# </script> ends the script only from plain or escaped state. In the
+# double-escaped state a </script> returns to escaped as soon as the name
+# is followed by whitespace, "/", or ">": only the 8-char "</script"
+# name is consumed and the delimiter is rescanned as script data, so a
+# following <script> can re-enter double-escaped. find_raw_close would
+# stop at that first </script> and misread the rest as markup. Returns
+# the position of the "<", or 0 when the text carries no ending close.
+# True when scanning script data from the start enters the
+# double-escaped state (see find_script_close). Double-escaped data is
+# HTML markup embedded in script data, not JS code strip_css_comments
+# can model: its </script> and </style> slashes trip the regex-vs-
+# division heuristic and blank the var() between them. Callers scan
+# such content raw, fail-closed, instead of stripping it.
+function script_has_double_escape(text,   i, esc, nxt) {
+  i = 1
+  esc = 0
+  while (i <= length(text)) {
+    if (esc > 0 && substr(text, i, 3) == "-->") { esc = 0; i += 3; continue }
+    if (substr(text, i, 1) == "<") {
+      if (esc == 0 && substr(text, i, 4) == "<!--") { esc = 1; i += 4; continue }
+      if (esc == 1 && tolower(substr(text, i, 7)) == "<script") {
+        nxt = substr(text, i + 7, 1)
+        if (nxt == "" || nxt ~ /[[:space:]]/ || nxt == "/" || nxt == ">") return 1
+      }
+      if (esc == 2 && tolower(substr(text, i, 8)) == "</script") {
+        nxt = substr(text, i + 8, 1)
+        if (nxt == "" || nxt ~ /[[:space:]]/ || nxt == "/" || nxt == ">") { esc = 1; i += 8; continue }
+      }
+      i++; continue
+    }
+    i++
+  }
+  return 0
+}
+
+function find_script_close(text, from,   i, esc, nxt) {
+  i = from
+  esc = 0
+  while (i <= length(text)) {
+    if (esc > 0 && substr(text, i, 3) == "-->") { esc = 0; i += 3; continue }
+    if (substr(text, i, 1) == "<") {
+      if (esc == 0 && substr(text, i, 4) == "<!--") { esc = 1; i += 4; continue }
+      if (esc == 1 && tolower(substr(text, i, 7)) == "<script") {
+        nxt = substr(text, i + 7, 1)
+        if (nxt == "" || nxt ~ /[[:space:]]/ || nxt == "/" || nxt == ">") { esc = 2; i++; continue }
+      }
+      if (tolower(substr(text, i, 8)) == "</script") {
+        nxt = substr(text, i + 8, 1)
+        if (nxt == "" || nxt ~ /[[:space:]]/ || nxt == "/" || nxt == ">") {
+          if (esc == 2) { esc = 1; i += 8; continue }
+          return i
+        }
+      }
+      i++; continue
+    }
+    i++
+  }
+  return 0
+}
+
 # Strip HTML comments, keeping every newline inside them so reported line
 # numbers stay file-absolute. An unterminated comment swallows the rest of the
 # file; that is reported, not silently dropped. The pre-pass is tag-aware: it
@@ -630,7 +719,10 @@ function strip_html_comments(html,   out, i, n, c, in_tag, seg, span, k, j, nl, 
         i = n + 1
         continue
       }
-      rtpos = find_raw_close(html, i, raw)
+      # <script> content follows the script-data states: a </script>
+      # inside a double-escaped region does not end it, so use the
+      # state-aware close search there, not the first-close search.
+      rtpos = (raw == "script") ? find_script_close(html, i) : find_raw_close(html, i, raw)
       if (rtpos == 0) {
         out = out substr(html, i)
         i = n + 1
@@ -2300,7 +2392,20 @@ BEGIN {
       }
       continue
     }
-    if (substr(html, i, 1) != "<" || substr(html, i + 1, 1) !~ /[A-Za-z]/) { i++; continue }
+    if (substr(html, i, 1) != "<") {
+      # Text between tags is still page content: a var() left in text
+      # (e.g. after a </style> inside a CSS string closes the style
+      # element, or inside a non-raw element such as <style.widget>)
+      # is a use the scan must see. Scan the whole run as raw JS text,
+      # where strings do not hide a use. Raw-text elements never reach
+      # here: their content is consumed by their own branches below.
+      txt_end = i
+      while (txt_end <= n && substr(html, txt_end, 1) != "<") txt_end++
+      scan_css(substr(html, i, txt_end - i), page, line_of(html, i), "js")
+      i = txt_end
+      continue
+    }
+    if (substr(html, i + 1, 1) !~ /[A-Za-z]/) { i++; continue }
     # The start-tag name runs to the first whitespace, "/", or ">" — the way
     # the tokenizer's tag name state reads it, appending every other character
     # to the name. "<link.foo" is one tag named "link.foo", not a <link>
@@ -2516,17 +2621,19 @@ has_disabled = 0
     # whose content the HTML tokenizer treats as text: script, textarea,
     # title, xmp, iframe, noembed, noframes, and noscript (raw text with
     # scripting enabled, the stance this page and the evidence browser take).
-    if (lname == "script" || lname == "textarea" || lname == "title" ||
-        lname == "xmp" || lname == "iframe" || lname == "noembed" ||
-        lname == "noframes" || lname == "noscript") {
-      cpos = find_raw_close(html, j, lname)
+    if (lname == "script") {
+      # Script content follows the script-data states: a </script>
+      # inside a double-escaped region does not end the script, so
+      # the state-aware close search bounds the content, not the
+      # first </script>.
+      cpos = find_script_close(html, j)
       if (cpos == 0) {
-        print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " element is never closed"
+        print "PAGE_UNREC " page ":" line_of(html, i) " <script element is never closed"
         break
       }
       gt = index(substr(html, cpos), ">")
       if (gt == 0) {
-        print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " close tag is never finished"
+        print "PAGE_UNREC " page ":" line_of(html, i) " <script close tag is never finished"
         break
       }
       # A script the browser runs can carry CSS in its strings: an inline
@@ -2540,11 +2647,41 @@ has_disabled = 0
       # block, or nomodule — carries data, not code: no use hides in its
       # text. Template content is scanned too: a clone activates the script,
       # the same reason its classes are.
-      if (lname == "script" && !has_src &&
-          script_executes(has_type, tag_type, has_nomodule)) {
+      if (!has_src && script_executes(has_type, tag_type, has_nomodule)) {
         sbase = line_of(html, j)
-        scan_css(strip_css_comments(substr(html, j, cpos - j), page, sbase, "js"), page, sbase, "js")
+        script_content = substr(html, j, cpos - j)
+        # Double-escaped content is HTML markup in script data, not JS
+        # strip_css_comments can model (see script_has_double_escape):
+        # scan it raw, where strings do not hide a use. Other script
+        # content keeps the JS stripping (comments and regex interiors
+        # are not uses).
+        if (script_has_double_escape(script_content))
+          scan_css(script_content, page, sbase, "js")
+        else
+          scan_css(strip_css_comments(script_content, page, sbase, "js"), page, sbase, "js")
       }
+      i = cpos + gt
+      continue
+    }
+    if (lname == "textarea" || lname == "title" ||
+        lname == "xmp" || lname == "iframe" || lname == "noembed" ||
+        lname == "noframes" || lname == "noscript") {
+      cpos = find_raw_close(html, j, lname)
+      if (cpos == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " element is never closed"
+        break
+      }
+      gt = index(substr(html, cpos), ">")
+      if (gt == 0) {
+        print "PAGE_UNREC " page ":" line_of(html, i) " <" lname " close tag is never finished"
+        break
+      }
+      # <noscript> content is raw text when scripting is enabled: a
+      # <style> inside it opens no style block, so its content stays
+      # raw and a var() in it is a use. Scan it as raw JS text, where
+      # strings do not hide a use.
+      if (lname == "noscript")
+        scan_css(substr(html, j, cpos - j), page, line_of(html, j), "js")
       i = cpos + gt
       continue
     }
@@ -2552,6 +2689,11 @@ has_disabled = 0
     # document as text. Nothing after it can be verified and nothing after
     # it loads, so report it when anything follows and stop.
     if (lname == "plaintext") {
+      # <plaintext> consumes the rest of the document as text: a
+      # </plaintext> inside it is text, not a close tag. The remainder
+      # is still page content, so scan it as raw JS text (strings do
+      # not hide a use) before reporting it as unverifiable markup.
+      scan_css(substr(html, j), page, line_of(html, j), "js")
       if (substr(html, j) ~ /[^[:space:]]/)
         print "PAGE_UNREC " page ":" line_of(html, i) " <plaintext> consumes the rest of the document as text the scan cannot verify"
       i = n + 1
@@ -2852,7 +2994,10 @@ BEGIN {
     # a tag may span lines.
     j = i + 1
     name = ""
-    while (j <= n && substr(html, j, 1) ~ /[A-Za-z0-9-]/) {
+    # A tag name runs until whitespace, "/", or ">" — the tokenizer's
+    # tag-name state — so <script.widget> and <style.widget> keep their
+    # full names and are not the raw-text elements script/style.
+    while (j <= n && !(substr(html, j, 1) ~ /[[:space:]]/ || substr(html, j, 1) == "/" || substr(html, j, 1) == ">")) {
       name = name substr(html, j, 1)
       j++
     }
