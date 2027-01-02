@@ -4014,3 +4014,85 @@ t("passes when a comma expression after a var declaration ended by ASI before a 
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
 });
+
+t("passes when a comma expression after a var declaration ended by ASI before ++ leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Postfix ++ cannot cross a line terminator, so a leading ++
+  // is a prefix operator on a new statement: ASI ends the
+  // declaration and ++foo, y is a comma expression, the / is
+  // division, and the // comment is dropped. (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\n++foo, y\n/ 2; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a comma expression after a var declaration ended by ASI before -- leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same as the ++ case: a leading -- is a prefix operator, so
+  // ASI ends the declaration. (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\n--foo, y\n/ 2; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("passes when a division after a var declaration ended by ASI before ++ does not read a regex", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // With ASI before ++foo, y is not a declarator: the / on the
+  // next line is division, so the // inside the brackets starts
+  // a comment and the token in it is not reported.
+  // (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\n++foo, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued by a binary + on the next line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A single + continues the initializer, so the declaration
+  // is still open and y after the comma is a declarator: the
+  // ++/-- exception must not end it for a binary operator.
+  // (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\n+ foo, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued by a space-separated + + on the next line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A space separates the binary + from the unary +, so this
+  // is not the ++ token and the initializer continues.
+  // (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\n+ +foo, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a var declaration continued by += on the next line", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // += is a compound-assignment continuation, not ++/--.
+  // (Review of #67.)
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x = a\n+= 1, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});

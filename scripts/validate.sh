@@ -1840,14 +1840,19 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
     # (var x = f()\nfoo, bar\n/ 2 would otherwise read the /
     # as a regex). A binary operator, ., (, [, /, or ` continues
     # the expression, and so do the in/of/instanceof words; a
-    # plain identifier, number, or other token does not.
+    # plain identifier, number, or other token does not. An
+    # adjacent ++ or -- is not a binary operator at a line
+    # start: postfix ++/-- cannot cross a line terminator, so
+    # it is a prefix operator on a new statement and ASI ends
+    # the declaration (a space-separated + + or += still
+    # continues the initializer).
     # Inside an unclosed initializer the depths differ and the
     # line end is not a statement end.
     if (!decl_asi && mode == "js" && i < n && in_decl && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth && (prev_word != "" || prev_sig == ")" || prev_sig == "]" || prev_sig == "}" || prev_sig ~ /[0-9]/ || prev_sig == "\"" || prev_sig == "'" || prev_sig == "`") && !(prev_word != "" && index(" return throw typeof delete void yield await new case in of instanceof else do default ", " " prev_word " ") > 0)) {
       decl_next_token(lines, i + 1, n, in_c, decl_nxt)
       nxt_line = decl_nxt[1]
       nxt_k = decl_nxt[2]
-      if ((decl_nxt[3] == 0 && decl_nxt[4] == 0) || (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "=") && !(substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/))) {
+      if ((decl_nxt[3] == 0 && decl_nxt[4] == 0) || (decl_nxt[3] == 1 && index("=,)", substr(nxt_line, nxt_k, 1)) == 0 && (index("+-*/%<>=&|^?:.([`", substr(nxt_line, nxt_k, 1)) == 0 || (substr(nxt_line, nxt_k, 1) == "+" && substr(nxt_line, nxt_k + 1, 1) == "+") || (substr(nxt_line, nxt_k, 1) == "-" && substr(nxt_line, nxt_k + 1, 1) == "-")) && !(substr(nxt_line, nxt_k, 1) == "!" && substr(nxt_line, nxt_k + 1, 1) == "=") && !(substr(nxt_line, nxt_k, 1) ~ /[A-Za-z_$]/))) {
         # The declaration ends at the line boundary; a nested
         # declaration restores the outer state from the stack.
         if (decl_sp > 0) {
