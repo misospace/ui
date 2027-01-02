@@ -1199,6 +1199,12 @@ function strip_css_comments(css, file, base, mode,   out, n, lines, i, last, lin
             class_brdepth = brdepth
           }
           case_colon = 0
+          # Same decl_bare / in_decl update as the whitespace and
+          # line-end flushes: a comment is a token boundary, so a
+          # word flushed here is still a bare declarator (or arms
+          # the declaration) for the line-end ASI lookahead.
+          decl_bare = (((prev_word == "var" || prev_word == "let" || prev_word == "const") || (in_decl && prev_sig == "," && pdepth == decl_pdepth && bdepth == decl_bdepth && brdepth == decl_brdepth)) && !word_dot) ? 1 : 0
+          if ((cur_word == "var" || cur_word == "let" || cur_word == "const") && !word_dot) { in_decl = 1; decl_pdepth = pdepth; decl_bdepth = bdepth; decl_brdepth = brdepth }
           prev_prev_prev_word = prev_prev_word
           prev_prev_word = prev_word
           prev_word = cur_word

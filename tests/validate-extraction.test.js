@@ -3664,3 +3664,107 @@ t("passes when a comma expression after a var declaration ended by ASI past a bl
   const { status, output } = runValidate(root);
   assert.equal(status, 0, output);
 });
+
+t("fails when an undefined token follows a regex after a var declarator flushed by a block comment", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A /* comment flushes the declarator like whitespace
+  // does, so decl_bare must be recorded there too: ASI
+  // ends `var x` at the line boundary and /[//]/ is a
+  // regex, not division.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x/*c*/\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a multi-declarator var declaration flushed by a block comment", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same flush class for a comma declarator: y is a bare
+  // declarator, so ASI ends the declaration and /[//]/
+  // opens a regex.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x, y/*c*/\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a let declarator flushed by a block comment", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same block-comment flush class for let.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let x/*c*/\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a const declarator flushed by a block comment", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same block-comment flush class for const.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'const x/*c*/\n/[//]/.test(x); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("passes when a var declaration continued by an initializer after a block comment flush leaves a trailing // comment dropped", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Sanity: the block-comment flush records a bare
+  // declarator, but the = on the next line still
+  // continues the declaration.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var x/*c*/\n= 5; el.style.color = "var(--ms-primary)"; // var(--ms-no-such-token)\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+});
+
+t("fails when an undefined token follows a regex after a var declaration whose keyword is flushed by a block comment", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // The keyword flush must arm in_decl, or the comma
+  // declarator y is not marked bare and ASI does not
+  // end the declaration before /[//]/.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'var/*c*/ x, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a let declaration whose keyword is flushed by a block comment", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same keyword-flush arming class for let.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'let/*c*/ x, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
+
+t("fails when an undefined token follows a regex after a const declaration whose keyword is flushed by a block comment", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // Same keyword-flush arming class for const.
+  fs.writeFileSync(
+    path.join(root, "design/extra.js"),
+    'const/*c*/ x, y\n/[//]/.test(y); el.style.color = "var(--ms-no-such-token)";\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /--ms-no-such-token \(design\/extra\.js:\d+\)/);
+});
