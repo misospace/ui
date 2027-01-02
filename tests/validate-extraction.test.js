@@ -1832,6 +1832,33 @@ t("fails when a real undefined token follows a string naming an undefined token"
   assert.match(output, /--ms-no-such-token-after-string \(design\/primitives\.css:\d+\)/);
 });
 
+t("passes when .ms-x::before content has var(--ms-nope) as string content", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // The var() is string content, not a use: a content string naming an
+  // undefined token must not fail the gate. (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x::before {\n  content: "var(--ms-nope)";\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 0, output);
+  assert.match(output, /ok: all --ms-\* tokens used are defined/);
+});
+
+t("fails when a real var(--ms-nope) appears outside a string", () => {
+  const root = makeRepoCopy("ms-validate-extraction-");
+  // A real var(--ms-nope) outside a string must still fail.
+  // (misospace/ui#54)
+  fs.appendFileSync(
+    path.join(root, "design/primitives.css"),
+    '\n.ms-x {\n  color: var(--ms-nope);\n}\n'
+  );
+  const { status, output } = runValidate(root);
+  assert.equal(status, 1, output);
+  assert.match(output, /FAIL: undefined tokens used:/);
+  assert.match(output, /--ms-nope \(design\/primitives\.css:\d+\)/);
+});
+
 t("fails when a real undefined token follows a multi-line string naming an undefined token", () => {
   const root = makeRepoCopy("ms-validate-extraction-");
   // An unescaped newline ends the first string as a bad-string token, so
